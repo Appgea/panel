@@ -721,7 +721,7 @@ async function restartSession(sessionId: string): Promise<void> {
   const owner = [...states.values()].find((here) => here.sessions.some((s) => s.id === sessionId));
   const session = owner?.sessions.find((s) => s.id === sessionId);
   if (!owner || !session || !exited.has(sessionId)) return;
-  if (session.kind === "sim" || session.kind === "task") return;
+  if (session.kind === "sim" || session.kind === "task" || session.kind === "fleet") return;
   await closeSession(sessionId);
   const kind: SessionKind = session.kind;
   const next = await openSessionFor(owner.project.id, kind);
@@ -844,7 +844,7 @@ async function closeSession(sessionId: string): Promise<void> {
   if (!session || closing.has(sessionId)) return;
 
   const liveAgent = !exited.has(sessionId) && isAgentKind(session.kind);
-  if (!exited.has(sessionId) && (liveAgent || (await sessionBusy(sessionId)))) {
+  if (!exited.has(sessionId) && session.kind !== "fleet" && (liveAgent || (await sessionBusy(sessionId)))) {
     const note = liveAgent
       ? "Its conversation and context are lost. This cannot be undone."
       : "Its running process will be stopped.";
@@ -3515,7 +3515,8 @@ async function boot(): Promise<void> {
         here.sessions.some((s) => s.id === sessionId),
       );
       if (!owner) return;
-      owner.running = owner.sessions.some((s) => isAgentKind(s.kind) && !exited.has(s.id));
+      if (sessionById(sessionId)?.kind === "fleet") return void closeSession(sessionId);
+      owner.running =owner.sessions.some((s) => isAgentKind(s.kind) && !exited.has(s.id));
       if (owner.project.id === active) {
         showSessions();
         void refreshProject(owner.project.id);
@@ -3527,7 +3528,7 @@ async function boot(): Promise<void> {
     },
     canRestart(sessionId) {
       const kind = sessionById(sessionId)?.kind;
-      return Boolean(kind) && kind !== "sim" && kind !== "task";
+      return Boolean(kind) && kind !== "sim" && kind !== "task" && kind !== "fleet";
     },
     asleep(sessionId) {
       return asleep.has(sessionId) ? { freed: asleep.get(sessionId) ?? null } : null;
@@ -3543,11 +3544,19 @@ async function boot(): Promise<void> {
     jumpToSession(session.project, session.id);
     return true;
   };
+  const openFleet = async (name: string) => {
+    const session = sessionById(`fleet:${name}`) ?? (await invoke<Session>("open_fleet_unit", { name }).catch(() => null));
+    if (!session) return false;
+    if (!sessionById(session.id)) adoptWall({ savedAt: 0, sessions: [{ session, screen: "", asleep: false }] }, false);
+    jumpToSession(session.project, session.id);
+    return true;
+  };
   live = mountLive(el("liveScreen"), {
     world: liveWorld,
     board: liveBoard,
     openUrl: openLink,
     openTerminal,
+    openFleet,
     sendToAgent: (panel, text) => deck.sendPrompt(panel, text),
     openFile: (path) => void openFullPath({ path }, false, null).catch((error: unknown) => console.warn("[panel] live", error)),
     openHistory: (session) => showHistory({ session }),

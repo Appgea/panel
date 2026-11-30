@@ -291,6 +291,7 @@ if (params.has("foryou")) {
     openHistory: (session) => console.log("[live harness] history", session),
     stop: async (pid) => console.log("[live harness] stop", pid),
     fleet: readFleet,
+    openFleet: async (name) => (console.log("[live harness] fleet terminal", name), true),
     tellCommander: async (words) => (console.log("[live harness] commander", words), true),
   });
   document.getElementById("liveScreen")!.hidden = false;

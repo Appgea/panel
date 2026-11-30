@@ -181,18 +181,15 @@ export function mountPanel(ctx: LiveCtx, el: HTMLElement): Panel {
     if (!a.panel && iss) acts.append(button("opt", `Open #${iss.number}`, () => ctx.events.openUrl(iss.url)));
     if (a.session && a.harness === "claude") acts.append(button("opt", "History", () => ctx.events.openHistory(a.session!)));
     if (a.fleet) {
-      const attach = `tmux -L fleet attach -t ${a.fleet.kind}-${a.fleet.unit}`;
+      const name = `${a.fleet.kind}-${a.fleet.unit}`;
       acts.append(
-        button("opt", "Copy attach", () =>
-          void navigator.clipboard?.writeText(attach).then(
-            () => ctx.toast(`Copied: ${attach}`),
-            () => ctx.toast("Could not copy the command.", true),
-          ),
+        button("opt", "Terminal", () =>
+          void ctx.events.openFleet(name).then((ok) => ok || ctx.toast("That unit has no terminal now.", true)),
         ),
       );
     } else if (a.pid) acts.append(holdButton("Hold to Stop", () => void stopPid(a.pid!, label(a))));
     out.push(acts);
-    if (a.fleet) out.push(div("pnote", "It runs in tmux. Copy attach and paste it in a terminal to watch it live. Ctrl-b d leaves it running."));
+    if (a.fleet) out.push(div("pnote", "It runs in tmux. Terminal opens it in a Panel tab you can type into. Closing the tab leaves it running."));
     else if (!a.panel)
       out.push(
         div(

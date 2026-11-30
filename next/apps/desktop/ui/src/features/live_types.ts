@@ -112,6 +112,7 @@ export type LiveEvents = {
   board(fresh: boolean): Promise<BoardFeed | null>;
   openUrl(url: string): void;
   openTerminal(panel: string): boolean;
+  openFleet(name: string): Promise<boolean>;
   sendToAgent(panel: string, text: string): Promise<boolean>;
   openFile(path: string): void;
   openHistory(session: string): void;

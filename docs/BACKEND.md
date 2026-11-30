@@ -129,6 +129,9 @@ Mutating git actions (commit, push, pull, …) are **not** commands; they go thr
 | `answer_ask` | `qid, value` → `bool` | Resolve a parked `ask_user`; `false` if already closed. |
 | `set_attention` | `count, alert?` | Dock badge = count; notification only when Panel isn't the focused window. |
 | `cancel_shutdown` / `shutdown_panel` | — | See guard above. |
+| `open_fleet_unit` | `name` → `Session` | Opens a running fleet unit as a `fleet` session: `tmux -L <socket> attach -t =KIND-ID`. The name must be a live `KIND-ID` session on the fleet socket. |
+
+Fleet units (`fleet_tabs.rs`): `watch_fleet` reads `units.json` under `FLEET_STATE` (default `~/.appgeapanel/state/fleet`) every 5 s. Each live tmux session on `PANEL_FLEET_SOCKET` (default `fleet`) opens as a `fleet` session, under its app's project or the main folder. It ends when the unit ends. Closing the tab only detaches, and that unit stays closed until it ends. Fleet sessions are never saved to the wall and never block shutdown.
 
 Agent launch (inside `start_session`): `kind_program()` maps `opencode-kimi-k3` / `opencode-deepseek-v4-flash` to `opencode --model …`; every other kind execs the binary of the same name. Order of argv: resume flags → model args → Panel wiring (`launch.rs`) → skill-session args. Env injected: `PANEL_PORT`, `PANEL_INSTANCE`, `PANEL_SEND` (path to `panel_send.py`). Wiring: `claude` → `--append-system-prompt`, `--settings` (hooks), `--mcp-config`; `codex` → `-c mcp_servers.appgea-panel.*` + `developer_instructions`; `grok` → `--rules`; others get env only. See [ARCHITECTURE.md §4](ARCHITECTURE.md).
 
