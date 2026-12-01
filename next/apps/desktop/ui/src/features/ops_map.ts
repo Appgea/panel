@@ -121,9 +121,12 @@ export function mountOpsMap(root: HTMLElement, events: OpsMapEvents): OpsMapHand
     });
     if (on && Date.now() - atlasAt > 10 * 60_000) {
       atlasAt = Date.now();
-      atlasFrame.src = `${schemeOrigin("module")}/m/atlas/?at=${atlasAt}`;
-    }
+      atlasFrame.src = `${schemeOrigin("module")}/m/atlas/?at=${atlasAt}&theme=${theme()}`;
+    } else if (on) sendTheme();
   };
+  const theme = (): string => document.documentElement.getAttribute("data-theme") ?? "dark";
+  const sendTheme = (): void => atlasFrame.contentWindow?.postMessage({ theme: theme() }, "*");
+  new MutationObserver(sendTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   actions.prepend(viewGroup);
   showAtlas(false);
   void invoke<PanelModule[]>("list_modules")

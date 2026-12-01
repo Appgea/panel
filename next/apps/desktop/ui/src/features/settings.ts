@@ -489,7 +489,7 @@ export function mountSettings(host: HTMLElement, events: SettingsEvents): Settin
     if (IS_MAC) {
       const row = toggleRow(
         "Stay awake with the lid closed",
-        "Closing the lid or leaving the Mac idle never puts it to sleep, on power or on battery. The screen still turns off. The first switch asks for your password once.",
+        "Closing the lid or leaving the Mac idle never puts it to sleep, on power or on battery. The screen still turns off. If the Mac runs hot, its heat guard turns this off and lets it sleep. The first switch asks for your password once.",
         !!lidAwake,
         (next) => {
           lidBusy = true;
