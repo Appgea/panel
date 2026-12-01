@@ -16,6 +16,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { errorNote } from "../errors";
 import { plainText } from "../plain";
+import { schemeOrigin } from "../project-assets";
+import type { PanelModule } from "../types";
 import { buildGraph, humanDates, layout, STALL_DAYS, type DoneRow, type Graph, type GraphNode, type OpsMapData, type Thread, type Tone } from "./ops_graph";
 import "./ops_map.css";
 
@@ -94,7 +96,48 @@ export function mountOpsMap(root: HTMLElement, events: OpsMapEvents): OpsMapHand
   const side = h("aside", "om-side");
   side.setAttribute("aria-label", "Ops list");
   body.append(stage, side);
-  root.append(header, body);
+  const atlasFrame = h("iframe", "om-atlas");
+  atlasFrame.title = "Atlas";
+  root.append(header, body, atlasFrame);
+
+  const viewGroup = h("div", "om-segment om-view");
+  viewGroup.setAttribute("role", "radiogroup");
+  viewGroup.setAttribute("aria-label", "View");
+  viewGroup.hidden = true;
+  let atlasAt = 0;
+  const views = (["Work", "Atlas"] as const).map((label) => {
+    const button = h("button", "om-segment-item", label);
+    button.type = "button";
+    button.setAttribute("role", "radio");
+    button.addEventListener("click", () => showAtlas(label === "Atlas"));
+    viewGroup.append(button);
+    return button;
+  });
+  const showAtlas = (on: boolean): void => {
+    root.classList.toggle("is-atlas", on);
+    views.forEach((button, i) => {
+      button.classList.toggle("is-on", (i === 1) === on);
+      button.setAttribute("aria-checked", String((i === 1) === on));
+    });
+    if (on && Date.now() - atlasAt > 10 * 60_000) {
+      atlasAt = Date.now();
+      atlasFrame.src = `${schemeOrigin("module")}/m/atlas/?at=${atlasAt}`;
+    }
+  };
+  actions.prepend(viewGroup);
+  showAtlas(false);
+  void invoke<PanelModule[]>("list_modules")
+    .then((modules) => { viewGroup.hidden = !modules.some((module) => module.name === "atlas"); })
+    .catch(() => undefined);
+  addEventListener("message", (event) => {
+    if (event.source !== atlasFrame.contentWindow) return;
+    const message = event.data as { open?: unknown; file?: unknown; line?: unknown } | null;
+    if (typeof message?.open === "string") {
+      void invoke("open_link", { url: message.open }).catch((error: unknown) => console.warn("[panel] atlas link", error));
+    } else if (typeof message?.file === "string") {
+      events.openFile(message.file, typeof message.line === "number" && message.line > 0 ? message.line : undefined);
+    }
+  });
 
   /* ------------------------------------------------------------ state */
   let data: OpsMapData | null = null;

@@ -10,6 +10,7 @@ mod history;
 mod inbox;
 mod launch;
 mod leases;
+mod lid;
 mod live;
 mod made;
 mod modules;
@@ -4072,6 +4073,8 @@ fn main() {
             module_catalog,
             flags::flags_read,
             flags::flags_set,
+            lid::lid_awake_read,
+            lid::lid_awake_set,
             install_module,
             uninstall_module,
             module_request,

@@ -58,6 +58,12 @@
 .om-chip:hover { color: var(--ink); background: var(--bg-raised); }
 .om-chip[aria-pressed="true"] { color: var(--ink); background: var(--accent-soft); }
 .om-chip[hidden] { display: none; }
+.om-view[hidden] { display: none; }
+.om-atlas { display: none; width: 100%; height: 100%; border: 0; background: var(--bg); }
+.ops-map.is-atlas .om-atlas { display: block; }
+.ops-map.is-atlas .om-body,
+.ops-map.is-atlas .om-stats,
+.ops-map.is-atlas .om-actions > :not(.om-view) { display: none; }
 
 /* ------------------------------------------------------------ body */
 

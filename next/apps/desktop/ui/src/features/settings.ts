@@ -248,6 +248,9 @@ export function mountSettings(host: HTMLElement, events: SettingsEvents): Settin
   let flags: FlagDoc | null = null;
   let flagError = "";
   let repoNames: string[] = [];
+  let lidAwake: boolean | null = null;
+  let lidBusy = false;
+  let lidError = "";
 
   /* ------------------------------------------------------------------- rows */
 
@@ -483,6 +486,35 @@ export function mountSettings(host: HTMLElement, events: SettingsEvents): Settin
         ),
       ]),
     ];
+    if (IS_MAC) {
+      const row = toggleRow(
+        "Stay awake with the lid closed",
+        "Closing the lid or leaving the Mac idle never puts it to sleep, on power or on battery. The screen still turns off. The first switch asks for your password once.",
+        !!lidAwake,
+        (next) => {
+          lidBusy = true;
+          lidError = "";
+          paint();
+          void invoke<boolean>("lid_awake_set", { on: next })
+            .then((now) => {
+              lidAwake = now;
+            })
+            .catch((error) => {
+              lidError = String(error);
+              return invoke<boolean>("lid_awake_read").then((now) => {
+                lidAwake = now;
+              }, () => {});
+            })
+            .finally(() => {
+              lidBusy = false;
+              if (openState && section === "general") paint();
+            });
+        },
+      );
+      row.querySelector<HTMLButtonElement>(".set-toggle")!.disabled = lidAwake === null || lidBusy;
+      if (lidError) row.querySelector(".set-row-text")!.append(line("small", "set-ext-failed", lidError));
+      out.push(group("This Mac", [row]));
+    }
     if (events.skills) {
       const row = make("div", "set-row");
       const manage = button("set-button", "Manage skills");
@@ -743,6 +775,19 @@ export function mountSettings(host: HTMLElement, events: SettingsEvents): Settin
         .finally(() => {
           if (openState && section === "flags") paint();
         });
+
+      if (IS_MAC && !lidBusy) {
+        void invoke<boolean>("lid_awake_read")
+          .then((now) => {
+            lidAwake = now;
+          })
+          .catch((error) => {
+            lidError = String(error);
+          })
+          .finally(() => {
+            if (openState && section === "general") paint();
+          });
+      }
 
       window.addEventListener(KEYMAP_EVENT, paint);
       window.addEventListener("keydown", onKey, true);

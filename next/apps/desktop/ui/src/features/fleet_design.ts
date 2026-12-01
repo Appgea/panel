@@ -123,7 +123,7 @@ export function mountDesign(root: HTMLElement, events: DesignEvents): DesignHand
   const rail = h("aside", "fd-rail");
   const search = h("input", "fd-search");
   search.type = "search";
-  search.placeholder = "Search bots, routines, abilities, kinds";
+  search.placeholder = "Search agents, routines, abilities, kinds";
   search.setAttribute("aria-label", "Search the fleet");
   search.addEventListener("input", () => {
     query = search.value.trim().toLowerCase();
@@ -279,12 +279,12 @@ export function mountDesign(root: HTMLElement, events: DesignEvents): DesignHand
     classes.replaceChildren(document.createTextNode(`Problem classes · ${(data.classes ?? []).length}`));
     list.replaceChildren(
       home,
-      group("g:bots", "Bots", botRows, "Who does the work: the kinds in fleet.py"),
+      group("g:bots", "Agents", botRows, "Who does the work: the agent kinds in fleet.py"),
       crew("Scouting", "find work and file it"),
       group("g:lenses", "Lenses", lensRows, "Routines with a who: line, each one person at one stage"),
       ...(lost.length ? [group("g:orphans", "Abilities whose lens is missing", lost)] : []),
-      group("g:other", "Other bot routines", plain(others(), "routine"), "A bot runs it, but it names no who"),
-      group("g:scripts", "Script routines", plain(scripts(), "script"), "A script runs it. No bot"),
+      group("g:other", "Other agent routines", plain(others(), "routine"), "An agent runs it, but it names no who"),
+      group("g:scripts", "Script routines", plain(scripts(), "script"), "A script runs it. No agent"),
       classes,
       crew("Building", "do the filed work"),
       group("g:kinds", "Work kinds", kindRows, "The cards in kinds.md. Each issue gets one as its kind: label"),
@@ -345,7 +345,7 @@ export function mountDesign(root: HTMLElement, events: DesignEvents): DesignHand
   }
 
   function doc(text: string, where: string): HTMLElement {
-    const c = section("Its file, as the bot reads it");
+    const c = section("Its file, as the agent reads it");
     const pageEl = h("article", "fd-page");
     pageEl.append(...markdown(text));
     if (!text.trim()) pageEl.append(h("p", "fd-hint", "The file has no text below its header."));
@@ -390,7 +390,7 @@ export function mountDesign(root: HTMLElement, events: DesignEvents): DesignHand
     if (pinned.length) {
       const chips = h("div", "fd-chips");
       chips.append(...pinned.map((r) => chip(r.id, "", () => go({ type: "routine", id: r.id }))));
-      roles.append(fact("Allowed on", chips, "", "These routines run only on the bots their kinds: line names."));
+      roles.append(fact("Allowed on", chips, "", "These routines run only on the agents their kinds: line names."));
     }
     const engine = section("What it runs on",
       fact("Engine", b.engine, b.engine_source),
@@ -401,14 +401,14 @@ export function mountDesign(root: HTMLElement, events: DesignEvents): DesignHand
       b.price ? fact("List price", b.price, b.tier_source) : null,
     );
     const persona = section("Character and angle",
-      h("p", "fd-hint", "These two lines open every prompt this bot runs, so they are instructions to it."),
+      h("p", "fd-hint", "These two lines open every prompt this agent runs, so they are instructions to it."),
       b.persona ? h("blockquote", "fd-quote", b.persona) : h("p", "fd-hint", "None set. Its prompt starts with the brief alone."),
       source(b.persona_source),
     );
     const done = section("What it did", numbers(b.numbers, "Runs and issues"),
       h("h4", "fd-sub", "Scout finds, judged by the builder who took them"), trustBlock((trust?.scouts ?? []).filter((r) => r.side === "model" && r.name === b.id), "scout"),
       h("h4", "fd-sub", "Logic-fix closes"), trustBlock((trust?.builders ?? []).filter((r) => r.name === b.id), "builder"));
-    return [hero("bot", b.id, "Bot", human(b.id), b.character, tags, `Fleet bot \`${b.id}\` (${b.model}, KINDS in ${b.engine_source})`), body(persona, roles, engine, done)];
+    return [hero("bot", b.id, "Agent", human(b.id), b.character, tags, `Fleet agent \`${b.id}\` (${b.model}, KINDS in ${b.engine_source})`), body(persona, roles, engine, done)];
   }
 
   function tierNote(tier: string): string {
@@ -422,13 +422,13 @@ export function mountDesign(root: HTMLElement, events: DesignEvents): DesignHand
   function botsAllowed(r: Routine): HTMLElement {
     const chips = h("div", "fd-chips");
     if (r.runs === "script") {
-      chips.append(chip("No bot. A script runs it"));
+      chips.append(chip("No agent. A script runs it"));
       return chips;
     }
     if (r.kinds.length) chips.append(...r.kinds.map(botChip));
     else {
       const turn = bots().filter((b) => b.roles.some((x) => x.role === "scout")).map((b) => b.id);
-      chips.append(...turn.map(botChip), h("span", "fd-note", "Any bot. These take turns."));
+      chips.append(...turn.map(botChip), h("span", "fd-note", "Any agent. These take turns."));
     }
     return chips;
   }
@@ -452,7 +452,7 @@ export function mountDesign(root: HTMLElement, events: DesignEvents): DesignHand
     ) : null;
     const done = section("What it did", numbers(r.numbers, "Runs and issues"),
       h("h4", "fd-sub", "Its finds, judged by the builder who took them"), trustBlock((trust?.scouts ?? []).filter((x) => x.side === "lens" && x.name === r.id), "scout"));
-    const kicker = r.runs === "script" ? "Script routine" : isLens ? "Scout lens" : "Bot routine";
+    const kicker = r.runs === "script" ? "Script routine" : isLens ? "Scout lens" : "Agent routine";
     return [hero(isLens ? "lens" : r.runs === "script" ? "script" : "routine", r.id, kicker, r.id, r.title, tags, `Scout ${isLens ? "lens" : "routine"} \`${r.id}\` (${r.path})`),
       body(how, ways, r.runs === "bot" ? done : null, doc(r.doc, r.path))];
   }

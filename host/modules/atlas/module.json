@@ -1,0 +1,1 @@
+{"name":"atlas","title":"Atlas","visibility":"private","summary":"Every ops map as one graph: apps, promises, files, kinds of problem and issues, walked and searched.","icon":"◎","protocol":"cgi-argv","exec":"bin/host.py","args":[],"requires":["python3"]}
