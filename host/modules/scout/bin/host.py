@@ -97,6 +97,16 @@ def read_scout(path):
             errors.append("unclosed frontmatter")
     else:
         errors.append("missing frontmatter")
+    if fields.get("triggers") and fields.get("name"):
+        fields.setdefault("title", fields["name"])
+        if fields.get("model") != "script":
+            fields.setdefault("agent", fields.get("model"))
+        clocks = [t.strip() for t in fields["triggers"].split(",")]
+        clock = next((t for t in clocks if t != "wake" and not t.startswith("on ")), "manual")
+        if clock.startswith("daily "):
+            fields.setdefault("after", clock.split()[1])
+            clock = "daily"
+        fields.setdefault("every", "routine" if clock == "round" else clock.removeprefix("every "))
     if not fields.get("title"):
         errors.append("title is required")
     if ("run" in fields) == ("agent" in fields):
@@ -123,9 +133,20 @@ def read_scout(path):
             "run": fields.get("run")}
 
 
+def scout_folder(scout_id=None):
+    bots = ops_path() / "bots"
+    if scout_id is not None:
+        return bots if (bots / (scout_id + ".md")).is_file() else ops_path() / "scouts"
+    if any(path.is_file() for path in bots.glob("[!_]*.md")):
+        return bots
+    return ops_path() / "scouts"
+
+
 def scouts():
-    return [read_scout(path) for path in sorted((ops_path() / "scouts").glob("*.md"))
-            if not path.name.startswith("_") and path.is_file()]
+    folders = [ops_path() / "scouts", scout_folder()]
+    pages = {path.stem: path for folder in folders for path in folder.glob("[!_]*.md")
+             if path.stem != "classes" and path.is_file()}
+    return [read_scout(pages[name]) for name in sorted(pages)]
 
 
 def round_since():
@@ -434,7 +455,7 @@ def main():
                  '`python3 %s record %s --found <N> --note "<one line>"`' %
                  ("'" + str(Path(__file__).resolve()).replace("'", "'\"'\"'") + "'", shlex.quote(scout_id)))
         prompt = ('Scout `%s`: read `%s`, then `%s`, and do what it says. When done, run %s.' %
-                  (scout_id, ops_path() / "scouts/_rules.md", ops_path() / ("scouts/%s.md" % scout_id), close))
+                  (scout_id, scout_folder("_rules") / "_rules.md", scout_folder(scout_id) / (scout_id + ".md"), close))
         return _respond(200, {"prompt": prompt.replace("\n", " ").replace("\r", " ")})
     if path.startswith("/review/"):
         import review

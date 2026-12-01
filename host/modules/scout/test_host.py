@@ -88,6 +88,18 @@ class ScoutTests(unittest.TestCase):
                 self.assertTrue(scout["error"])
                 self.assertEqual(host.schedule(scout, None, self.current), (False, None))
 
+    def test_bot_folder_precedes_scout_folder(self):
+        self.scout("legacy")
+        bots = self.ops / "bots"
+        bots.mkdir()
+        (bots / "_template.md").touch()
+        self.assertEqual(host.scout_folder(), (self.ops / "scouts").resolve())
+        self.scout("current")
+        (bots / "current.md").write_text("---\nname: Current bot\nmodel: script\ntriggers: daily 9, wake\nrun: true\n---\n")
+        current, legacy = host.scouts()
+        self.assertEqual((current["title"], current["after"], current["error"]), ("Current bot", 9, None))
+        self.assertEqual(legacy["id"], "legacy")
+
     def test_listing_and_stale(self):
         self.scout("zebra")
         self.scout("alpha", "agent: codex\nevery: 3h")
