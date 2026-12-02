@@ -277,9 +277,10 @@ def run_scout(scout):
         code, stdout, stderr, expired = command(
             ["bash", "-lc", "export PATH=/opt/homebrew/bin:$PATH; " + scout["run"]], deadline - time.monotonic(),
             dict(os.environ, SCOUT_ID=scout_id))
-        findings = [line[6:] for line in stdout.splitlines() if line.startswith("FOUND ")]
+        lines = stdout.splitlines()
+        findings = [line[6:] for line in lines if line.startswith("FOUND ")]
         found = len(findings)
-        note = last_line("\n".join(line for line in stdout.splitlines() if not line.startswith("FOUND ")))
+        note = last_line("\n".join(line for line in lines if not line.startswith(("FOUND ", "SIGNAL "))))
         if code or expired:
             status = "failed"
             note = "timed out after 50 s" if expired else last_line(stderr) or "script exited %d" % code
@@ -292,6 +293,23 @@ def run_scout(scout):
             if error := file_finding(scout_id, title, body, labels.split(","), deadline):
                 status, note = "failed", error
                 break
+        for line in lines:
+            if not line.startswith("SIGNAL "):
+                continue
+            target, separator, text = line[7:].partition("|")
+            words = target.split()
+            if not separator or len(words) != 2 or not text.strip():
+                status, note = "failed", "invalid script signal"
+                continue
+            if time.monotonic() >= deadline:
+                status, note = "failed", "timed out after 50 s"
+                break
+            code, _, stderr, expired = command(
+                ["python3", str(ops_path() / "runbooks/routines.py"), "signal", *words, text.strip()],
+                deadline - time.monotonic())
+            if code or expired:
+                status, note = "failed", ("timed out after 50 s" if expired else
+                                          last_line(stderr) or f"signal exited {code}")
     except (OSError, ValueError) as error:
         status, note = "failed", str(error)
     if unreported:
