@@ -79,7 +79,31 @@ pub(crate) fn program(target: &str, live: &[String], socket: &str) -> Result<(St
     ))
 }
 
+#[cfg(unix)]
+unsafe extern "C" {
+    fn getuid() -> u32;
+}
+
+fn tmux_socket_exists(socket: &str) -> bool {
+    #[cfg(unix)]
+    {
+        let dir = std::env::var_os("TMUX_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let uid = unsafe { getuid() };
+        return dir.join(format!("tmux-{uid}")).join(socket).exists();
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = socket;
+        true
+    }
+}
+
 pub(crate) fn live_sessions(socket: &str) -> Vec<String> {
+    if !tmux_socket_exists(socket) {
+        return Vec::new();
+    }
     let Ok(out) = crate::platform::command("tmux")
         .args(["-L", socket, "list-sessions", "-F", "#{session_name}"])
         .output()

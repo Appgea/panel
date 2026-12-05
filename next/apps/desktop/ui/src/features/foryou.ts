@@ -449,11 +449,17 @@ export function mountForYou(root: HTMLElement, events: ForYouEvents): ForYouHand
     }, 120);
   });
 
-  const tick = () => {
-    if (timer !== null) window.clearInterval(timer);
-    timer = window.setInterval(paint, SLOW_MS);
+  const startTick = () => {
+    if (timer !== null) return;
+    timer = window.setInterval(() => {
+      if (open && !document.hidden) paint();
+    }, SLOW_MS);
   };
-  tick();
+  const stopTick = () => {
+    if (timer === null) return;
+    window.clearInterval(timer);
+    timer = null;
+  };
   paintCounts();
 
   return {
@@ -462,12 +468,14 @@ export function mountForYou(root: HTMLElement, events: ForYouEvents): ForYouHand
         open = true;
         limit = PAGE;
         arrive();
+        startTick();
       }
       paint();
     },
     clear() {
       if (!open) return;
       open = false;
+      stopTick();
       flash = null;
       paintCounts();
     },

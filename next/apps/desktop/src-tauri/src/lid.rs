@@ -61,22 +61,25 @@ fn set_with_password(on: bool) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-#[tauri::command(async)]
-pub fn lid_awake_read() -> Result<bool, String> {
-    sleep_disabled()
+#[tauri::command]
+pub async fn lid_awake_read() -> Result<bool, String> {
+    crate::off_main(sleep_disabled).await
 }
 
 #[cfg(target_os = "macos")]
-#[tauri::command(async)]
-pub fn lid_awake_set(on: bool) -> Result<bool, String> {
-    let quiet = crate::platform::command("/usr/bin/sudo")
-        .args(["-n", "/usr/bin/pmset", "-a", "disablesleep", pmset_arg(on)])
-        .output()
-        .is_ok_and(|out| out.status.success());
-    if !quiet {
-        set_with_password(on)?;
-    }
-    sleep_disabled()
+#[tauri::command]
+pub async fn lid_awake_set(on: bool) -> Result<bool, String> {
+    crate::off_main(move || {
+        let quiet = crate::platform::command("/usr/bin/sudo")
+            .args(["-n", "/usr/bin/pmset", "-a", "disablesleep", pmset_arg(on)])
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !quiet {
+            set_with_password(on)?;
+        }
+        sleep_disabled()
+    })
+    .await
 }
 
 #[cfg(not(target_os = "macos"))]

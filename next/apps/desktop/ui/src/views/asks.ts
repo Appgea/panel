@@ -21,16 +21,23 @@ const as = (spec: AskSpec, kind: string): AskSpec => {
   const options = arr(spec.options).map((option) =>
     typeof option === "string" ? { id: option, title: option } : option,
   );
-  const marked = options.find(
+  const marked = options.filter(
     (option): option is Record<string, unknown> =>
       typeof option === "object" && option !== null && (option as Record<string, unknown>).recommended === true,
   );
+  const rec =
+    kind === "multi"
+      ? Array.isArray(spec.rec)
+        ? spec.rec
+        : str(spec.rec)
+          ? [str(spec.rec)]
+          : marked.map((option) => str(option.id)).filter(Boolean)
+      : str(spec.rec) || str(marked[0]?.id);
   return {
     ...spec,
     kind,
     options,
-    rec: str(spec.rec) || str(marked?.id),
-    // MCP calls this `prompt`; protocol-native cards call it `ask`.
+    rec,
     ask: str(spec.ask) || str(spec.prompt),
   };
 };

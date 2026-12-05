@@ -94,7 +94,7 @@ export const messageView: ViewRenderer = (payload, ctx): HTMLElement => {
       gallery.append(figure);
     });
     if (shots.length > GALLERY_MAX) {
-      const more = el("button", "v-message-more", `+${shots.length - GALLERY_MAX} more`);
+      const more = el("button", "v-message-gallery-more", `+${shots.length - GALLERY_MAX} more`);
       more.type = "button";
       more.addEventListener("click", () => showLightbox(shots, GALLERY_MAX));
       gallery.append(more);

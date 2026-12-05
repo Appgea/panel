@@ -156,16 +156,24 @@ export function mountLive(root: HTMLElement, events: LiveEvents): LiveHandle {
     e.preventDefault();
   }
 
+  function onVis(): void {
+    if (open && !document.hidden) void poll();
+  }
+
   return {
     open() {
       open = true;
       void poll();
       document.addEventListener("keydown", onKey);
-      if (timer === null) timer = window.setInterval(() => void poll(), POLL_MS);
+      document.addEventListener("visibilitychange", onVis);
+      if (timer === null) timer = window.setInterval(() => {
+        if (!document.hidden) void poll();
+      }, POLL_MS);
     },
     clear() {
       open = false;
       document.removeEventListener("keydown", onKey);
+      document.removeEventListener("visibilitychange", onVis);
       if (timer !== null) window.clearInterval(timer);
       timer = null;
     },

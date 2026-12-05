@@ -46,7 +46,7 @@ import { fetchHistory, mountHistory, sinceSeen, type HistoryHandle, type History
 import type { InboxPost } from "./features/inbox_feed";
 import { moduleGet } from "./features/modules";
 import type { DesignData, TrustData } from "./features/fleet_design";
-import { mountQuickOpen } from "./features/editor";
+import { mountQuickOpen } from "./features/editor/quick_open";
 import { mountTerminals, type TerminalsHandle } from "./features/terminals";
 import {
   EXTENSIONS_EVENT,
@@ -755,12 +755,20 @@ function quietAgents(quietFor: number): string[] {
   return out;
 }
 
+let memoryBusy = false;
+
 async function refreshMemory(): Promise<void> {
-  const read = await invoke<Record<string, { bytes: number | null; canSleep: boolean }>>("session_memory")
-    .catch(() => null);
-  if (!read) return;
-  memory = new Map(Object.entries(read));
-  terminals?.paintMemory();
+  if (memoryBusy || !hasLiveSessions()) return;
+  memoryBusy = true;
+  try {
+    const read = await invoke<Record<string, { bytes: number | null; canSleep: boolean }>>("session_memory")
+      .catch(() => null);
+    if (!read) return;
+    memory = new Map(Object.entries(read));
+    terminals?.paintMemory();
+  } finally {
+    memoryBusy = false;
+  }
 }
 
 async function sleepSessions(ids: string[], asked: boolean): Promise<void> {
@@ -956,8 +964,10 @@ function exitSettings(): void {
     showNotebook();
   } else if (settingsFromOpsMap) {
     showOpsMap();
-  } else {
+  } else if (active) {
     mainZone().hidden = false;
+  } else {
+    showHome();
   }
   paintNav();
 }
@@ -2571,7 +2581,7 @@ function paintProjects(): void {
       const members = membersFor(here);
       row.classList.toggle(
         "is-active",
-        members.some((member) => member.project.id === active) && !terminalsActive,
+        members.some((member) => member.project.id === active) && !offProject(),
       );
       if (row.classList.contains("is-active")) row.setAttribute("aria-current", "page");
       row.classList.toggle("is-missing", !here.project.exists);
@@ -3482,7 +3492,7 @@ async function boot(): Promise<void> {
     projectName: (id) => state(id)?.project.name ?? id,
     sessionName: (id) => sessionById(id)?.title ?? "agent",
     ctx: (id) => projectCtx(id),
-    answer: (qid, value) => void invoke("answer_ask", { qid, value }),
+    answer: (qid, value) => invoke("answer_ask", { qid, value }).then(() => undefined),
     openSession: (project, session) => jumpToSession(project, session),
     changed: () => paintProjectsSoon(),
   });
@@ -4044,15 +4054,18 @@ async function boot(): Promise<void> {
   });
   void invoke("cancel_shutdown").catch(() => undefined);
 
-  const context = await invoke<{ single_project: string | null }>("launch_context");
+  const [context, , loadedGroups, list, manager] = await Promise.all([
+    invoke<{ single_project: string | null }>("launch_context"),
+    refreshProjectSurfaces(),
+    invoke<Group[]>("list_groups").catch(() => [] as Group[]),
+    invoke<Project[]>("list_projects"),
+    invoke<Project>("manager_project").catch(() => null),
+    refreshMainFolder(),
+  ]);
   document.body.classList.toggle("single-project", !!context.single_project);
-  await refreshProjectSurfaces();
-  groups = await invoke<Group[]>("list_groups").catch(() => []);
-  const list = await invoke<Project[]>("list_projects");
+  groups = loadedGroups;
   for (const project of list) states.set(project.id, makeState(project));
-  const manager = await invoke<Project>("manager_project").catch(() => null);
   if (manager && !states.has(CPO_ID)) states.set(CPO_ID, makeState({ ...manager, name: "Manager" }));
-  await refreshMainFolder();
   pulse.refreshPortfolio(projectNames());
   await restoreWall();
   paintProjects();
@@ -4066,22 +4079,30 @@ async function boot(): Promise<void> {
   }
 
   void loadKeptPosts().catch((error: unknown) => console.warn("[panel] inbox load", error));
-  await listen<ProjectEvent>("panel-agent-event", ({ payload }) => onEvent(payload));
-  await listen<Wall["sessions"][number]>("panel-session-opened", ({ payload }) => {
-    if (sessionById(payload.session.id)) return;
-    adoptWall({ savedAt: 0, sessions: [payload] }, false);
-    if (active === payload.session.project) showSessions();
-    paintProjects();
-  });
-  await listen("panel-portfolio-changed", () => void refreshPortfolio());
-  await listen("panel-ops-changed", () => opsMap?.sync());
-  await listen("panel-link", takeAppLinks);
+  await Promise.all([
+    listen<ProjectEvent>("panel-agent-event", ({ payload }) => onEvent(payload)),
+    listen<Wall["sessions"][number]>("panel-session-opened", ({ payload }) => {
+      if (sessionById(payload.session.id)) return;
+      adoptWall({ savedAt: 0, sessions: [payload] }, false);
+      if (active === payload.session.project) showSessions();
+      paintProjects();
+    }),
+    listen("panel-portfolio-changed", () => void refreshPortfolio()),
+    listen("panel-ops-changed", () => opsMap?.sync()),
+    listen("panel-link", takeAppLinks),
+  ]);
   takeAppLinks();
   refreshHistorySignals();
-  window.setInterval(refreshHistorySignals, 3 * 60_000);
+  window.setInterval(() => {
+    if (homeActive && !document.hidden) refreshHistorySignals();
+  }, 3 * 60_000);
   void refreshMemory();
-  window.setInterval(() => void refreshMemory(), 20_000);
-  window.setInterval(sleepUnused, 60_000);
+  window.setInterval(() => {
+    if (!document.hidden) void refreshMemory();
+  }, 20_000);
+  window.setInterval(() => {
+    if (hasLiveSessions()) sleepUnused();
+  }, 60_000);
 
   for (const entry of TABS) {
     if (!entry.extension) el(entry.button).addEventListener("click", () => setTab(entry.tab));
@@ -4185,7 +4206,7 @@ async function boot(): Promise<void> {
   });
   projectList.addEventListener("pointerleave", () => {
     listHot = false;
-    if (repaintQueued || activeSort() === "recent" || activeSort() === "lanes") paintProjects();
+    if (repaintQueued) paintProjects();
   });
   projectList.addEventListener("focusin", () => {
     listHot = true;
@@ -4193,7 +4214,7 @@ async function boot(): Promise<void> {
   projectList.addEventListener("focusout", () => {
     if (projectList.matches(":hover")) return;
     listHot = false;
-    if (repaintQueued || activeSort() === "recent" || activeSort() === "lanes") paintProjects();
+    if (repaintQueued) paintProjects();
   });
 
   projectSort.addEventListener("click", () => {
@@ -4279,7 +4300,7 @@ async function boot(): Promise<void> {
   window.addEventListener(EXTENSIONS_EVENT, () => {
     const open = active;
     void refreshProjectSurfaces().then(() => {
-      if (open) void select(open);
+      if (open && !offProject()) void select(open);
     });
   });
   const settingsButton = el("settingsButton");

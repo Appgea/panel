@@ -21,7 +21,7 @@ export type AskTrayEvents = {
   sessionName(session: string): string;
   ctx(project: string): RenderCtx;
   /** Hand the answer to the parked agent. */
-  answer(qid: string, value: unknown): void;
+  answer(qid: string, value: unknown): Promise<void> | void;
   openSession(project: string, session: string): void;
   /** The set of open questions changed. */
   changed(): void;
@@ -88,12 +88,25 @@ export function mountAskTray(events: AskTrayEvents): AskTrayHandle {
       go.addEventListener("click", () => events.openSession(project, session));
       head.append(who, go);
 
-      // `answer` fires once per widget. The card stays until the ingress confirms, so a slow
-      // round-trip shows as a locked card rather than a vanished one.
-      const body = renderAsk(spec, (value) => {
+      const submitAnswer = (value: unknown): void => {
         card.classList.add("is-answered");
-        events.answer(qid, value);
-      }, events.ctx(project));
+        const prevErr = foot.querySelector(".ask-card-err");
+        prevErr?.remove();
+        void Promise.resolve(events.answer(qid, value)).catch(() => {
+          if (!open.has(qid)) return;
+          card.classList.remove("is-answered");
+          const err = document.createElement("span");
+          err.className = "ask-card-err";
+          err.textContent = "Could not send answer";
+          const dismiss = document.createElement("button");
+          dismiss.type = "button";
+          dismiss.className = "ghost ask-card-skip";
+          dismiss.textContent = "Dismiss";
+          dismiss.addEventListener("click", () => remove(qid));
+          foot.prepend(err, dismiss);
+        });
+      };
+      const body = renderAsk(spec, (value) => submitAnswer(value), events.ctx(project));
 
       const foot = document.createElement("footer");
       foot.className = "ask-card-foot";
@@ -102,10 +115,7 @@ export function mountAskTray(events: AskTrayEvents): AskTrayHandle {
       skip.className = "ghost ask-card-skip";
       skip.textContent = "Skip";
       skip.title = "Tell the agent you chose not to answer";
-      skip.addEventListener("click", () => {
-        card.classList.add("is-answered");
-        events.answer(qid, { skipped: true });
-      });
+      skip.addEventListener("click", () => submitAnswer({ skipped: true }));
       foot.append(skip);
 
       card.append(head, body, foot);

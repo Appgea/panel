@@ -1122,6 +1122,12 @@ pub fn search(
     };
     let needle_chars: Vec<char> = folded.chars().collect();
 
+    let needle_ascii_lower: Option<Vec<u8>> = if !case_sensitive && needle.is_ascii() {
+        Some(needle.as_bytes().iter().map(|b| b.to_ascii_lowercase()).collect())
+    } else {
+        None
+    };
+
     let mut hits: Vec<SearchHit> = Vec::new();
     let mut files = 0u32;
     let mut truncated = false;
@@ -1140,20 +1146,41 @@ pub fn search(
             if in_this_file >= MAX_HITS_PER_FILE || hits.len() >= MAX_SEARCH_HITS {
                 break;
             }
-            // Compare against a folded copy but always REPORT offsets against the original, so
-            // the column the UI highlights is the column the user sees.
-            let hay = if case_sensitive {
-                raw.to_string()
-            } else {
-                raw.to_lowercase()
-            };
-            // Lowercasing can change byte length (İ, ﬁ), which would make byte offsets from the
-            // folded line meaningless against the original. Char offsets survive it.
-            let hay_chars: Vec<char> = hay.chars().collect();
-            if needle_chars.is_empty() || hay_chars.len() != raw.chars().count() {
+            if needle_chars.is_empty() {
                 continue;
             }
+            if case_sensitive {
+                if !raw.contains(&folded) {
+                    continue;
+                }
+            } else if let Some(ref needle_bytes) = needle_ascii_lower {
+                if raw.is_ascii() {
+                    let raw_bytes = raw.as_bytes();
+                    if raw_bytes.len() < needle_bytes.len()
+                        || !raw_bytes
+                            .windows(needle_bytes.len())
+                            .any(|w| w.iter().zip(needle_bytes).all(|(a, b)| a.to_ascii_lowercase() == *b))
+                    {
+                        continue;
+                    }
+                }
+            }
+
             let raw_chars: Vec<char> = raw.chars().collect();
+            let (hay_chars, orig_map): (Vec<char>, Vec<usize>) = if case_sensitive {
+                let map = (0..raw_chars.len()).collect();
+                (raw_chars.clone(), map)
+            } else {
+                let mut h = Vec::with_capacity(raw_chars.len());
+                let mut m = Vec::with_capacity(raw_chars.len());
+                for (orig_idx, ch) in raw_chars.iter().enumerate() {
+                    for lower in ch.to_lowercase() {
+                        h.push(lower);
+                        m.push(orig_idx);
+                    }
+                }
+                (h, m)
+            };
 
             let mut at = 0usize;
             while at + needle_chars.len() <= hay_chars.len() {
@@ -1165,17 +1192,18 @@ pub fn search(
                     at += 1;
                     continue;
                 }
+                let orig_start = orig_map[at];
+                let orig_end = orig_map[at + needle_chars.len() - 1] + 1;
                 let indent = raw_chars.iter().take_while(|c| c.is_whitespace()).count();
-                // A match inside the indentation cannot be trimmed away, so it pins the trim.
-                let trim = indent.min(at);
+                let trim = indent.min(orig_start);
                 let mut shown: String = raw_chars[trim..].iter().collect();
                 shown.truncate_chars(MAX_HIT_LINE);
                 hits.push(SearchHit {
                     path: file.relative.clone(),
                     line: index as u32 + 1,
-                    column: (at - trim) as u32 + 1,
+                    column: (orig_start - trim) as u32 + 1,
                     text: shown,
-                    length: needle_chars.len() as u32,
+                    length: (orig_end - orig_start) as u32,
                 });
                 in_this_file += 1;
                 at += needle_chars.len();

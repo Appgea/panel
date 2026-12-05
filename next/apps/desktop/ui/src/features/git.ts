@@ -1573,9 +1573,8 @@ function mountProjectGit(host: HTMLElement, events: GitEvents, busyRepos: Set<st
   }
 
   async function fetchRemote(): Promise<void> {
-    // No fetch route of its own; the pullable scan with fetch=1 refreshes every tracked remote.
     await mutate(async () => {
-      await moduleGet(`${M}/pullable?fetch=1`);
+      await moduleGet(`${M}/pullable?fetch=1&repo=${encodeURIComponent(repo)}`);
     }, { done: "Checked the remote." });
   }
 

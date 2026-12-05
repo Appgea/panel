@@ -470,7 +470,7 @@
 
 /* ---- Standards -------------------------------------------------------- */
 
-.std-loading, .std-empty { color: var(--fg-dim); font-size: var(--text-sm); padding: 2px 0; }
+.std-loading, .std-empty { color: var(--ink-dim); font-size: var(--text-sm); padding: 2px 0; }
 .std-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .std-fix {
   width: 100%;
@@ -490,8 +490,8 @@
 .std-fix:hover { background: color-mix(in oklab, var(--m) 12%, transparent); }
 .std-mark { color: var(--m); font-weight: 600; }
 .std-title { font-size: var(--text-sm); }
-.std-note { grid-column: 2; color: var(--fg-dim); font-size: var(--text-xs); }
-.std-row.is-unknown .std-mark { color: var(--fg-dim); }
+.std-note { grid-column: 2; color: var(--ink-dim); font-size: var(--text-xs); }
+.std-row.is-unknown .std-mark { color: var(--ink-dim); }
 
 .dash-card-head { display: flex; align-items: center; gap: 9px; }
 .dash-card-ico {

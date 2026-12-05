@@ -172,7 +172,7 @@ function multi(root: HTMLElement, spec: AskSpec, fire: Commit | null): void {
   function sync(): void {
     const size = chosen.size;
     const ok = size >= min && size <= max;
-    const bound = min > 0 ? ` · pick at least ${min}` : "";
+    const bound = size < min ? ` · pick at least ${min}` : size > max ? ` · pick at most ${max}` : "";
     count.textContent = `${size} selected${ok ? "" : bound}`;
     count.classList.toggle("is-short", !ok);
     submit.disabled = !ok;

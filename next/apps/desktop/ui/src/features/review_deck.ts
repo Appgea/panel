@@ -71,11 +71,11 @@ export function feedbackText(items: DeckItem[], notes: Map<string, string>): str
  * readable at a glance (silence, clipping, a long pause), and it doubles as the scrubber.
  */
 async function drawWave(canvas: HTMLCanvasElement, url: string): Promise<number[] | null> {
+  let context: AudioContext | null = null;
   try {
     const bytes = await (await fetch(url)).arrayBuffer();
-    const context = new AudioContext();
+    context = new AudioContext();
     const audio = await context.decodeAudioData(bytes);
-    void context.close();
     const data = audio.getChannelData(0);
     const bars = 140;
     const step = Math.max(1, Math.floor(data.length / bars));
@@ -92,6 +92,8 @@ async function drawWave(canvas: HTMLCanvasElement, url: string): Promise<number[
   } catch {
     canvas.classList.add("is-flat");
     return null;
+  } finally {
+    if (context) void context.close();
   }
 }
 
@@ -100,11 +102,16 @@ function paintWave(canvas: HTMLCanvasElement, peaks: number[] | null, progress: 
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   if (!width || !height) return;
-  canvas.width = Math.round(width * ratio);
-  canvas.height = Math.round(height * ratio);
+  const targetW = Math.round(width * ratio);
+  const targetH = Math.round(height * ratio);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
   const ink = canvas.getContext("2d");
   if (!ink) return;
-  ink.scale(ratio, ratio);
+  ink.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ink.clearRect(0, 0, width, height);
   const style = getComputedStyle(canvas);
   const played = style.getPropertyValue("--wave-played").trim() || "#9a88ff";
   const rest = style.getPropertyValue("--wave-rest").trim() || "#3a4258";
@@ -121,8 +128,11 @@ function paintWave(canvas: HTMLCanvasElement, peaks: number[] | null, progress: 
   });
 }
 
+let closeActiveDeck: (() => void) | null = null;
+
 export function openReviewDeck(items: DeckItem[], start: number, options: DeckOptions): void {
   if (!items.length) return;
+  closeActiveDeck?.();
   document.querySelector(".rd-veil")?.remove();
   const notes = new Map(options.notes);
   let index = Math.min(Math.max(start, 0), items.length - 1);
@@ -412,6 +422,7 @@ export function openReviewDeck(items: DeckItem[], start: number, options: DeckOp
   }
 
   function finish(end: DeckEnd): void {
+    if (closeActiveDeck === cancelDeck) closeActiveDeck = null;
     closeNote(true);
     window.clearTimeout(advance);
     stopPlayer();
@@ -420,6 +431,8 @@ export function openReviewDeck(items: DeckItem[], start: number, options: DeckOp
     before?.focus?.();
     options.onClose(end);
   }
+  const cancelDeck = (): void => finish("left");
+  closeActiveDeck = cancelDeck;
 
   function toggleBefore(): void {
     if (summary || !items[index].before) return;

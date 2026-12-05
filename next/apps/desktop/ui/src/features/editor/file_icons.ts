@@ -5,7 +5,10 @@
  * wherever it is listed.
  */
 
-import { fileExtension } from "./languages";
+function fileExtension(path: string): string {
+  const dot = path.lastIndexOf(".");
+  return dot < 0 ? "" : path.slice(dot + 1).toLowerCase();
+}
 
 export type FileVisual = { className: string; label: string; svg: string };
 

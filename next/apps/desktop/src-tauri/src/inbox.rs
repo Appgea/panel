@@ -12,16 +12,17 @@
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const KEEP_DAYS: u64 = 30;
-/// A month of a busy portfolio is under this. It bounds what the window loads at boot.
 const KEEP_MAX: usize = 500;
 const DAY_MS: u64 = 86_400_000;
+const PRUNE_EVERY_MS: u64 = 6 * 3_600_000;
 
-/// The window keeps messages and reads them back on one thread each. One writer at a time.
 static WRITER: Mutex<()> = Mutex::new(());
+static LAST_PRUNE_MS: AtomicU64 = AtomicU64::new(0);
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -118,24 +119,44 @@ fn keep_in(root: &Path, message: Value, now: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// Every kept message, oldest first. The window reads this once, at boot.
-#[tauri::command]
-pub fn inbox_messages() -> Result<Vec<Value>, String> {
-    let _writer = WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let root = crate::paths::user_root();
-    let now = now_ms();
-    prune_media(&root, now);
-    kept(&root, now)
+fn maybe_prune_media(root: &Path, now: u64) {
+    let last = LAST_PRUNE_MS.load(Ordering::Relaxed);
+    if now.saturating_sub(last) < PRUNE_EVERY_MS {
+        return;
+    }
+    LAST_PRUNE_MS.store(now, Ordering::Relaxed);
+    prune_media(root, now);
 }
 
-/// Keep one message the window just showed.
 #[tauri::command]
-pub fn inbox_keep(message: Value) -> Result<(), String> {
+pub async fn inbox_messages() -> Result<Vec<Value>, String> {
+    crate::off_main(|| {
+        let _writer = WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = crate::paths::user_root();
+        let now = now_ms();
+        maybe_prune_media(&root, now);
+        kept(&root, now)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn inbox_keep(message: Value) -> Result<(), String> {
     if message["id"].as_str().is_none_or(str::is_empty) {
         return Err("a message needs an id".into());
     }
-    let _writer = WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    keep_in(&crate::paths::user_root(), message, now_ms())
+    crate::off_main(move || {
+        let _writer = WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = crate::paths::user_root();
+        let now = now_ms();
+        let mut all = kept(&root, now)?;
+        all.retain(|known| known["id"] != message["id"]);
+        all.push(message);
+        write(&root, &all)?;
+        maybe_prune_media(&root, now);
+        Ok(())
+    })
+    .await
 }
 
 #[cfg(test)]

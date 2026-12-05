@@ -177,7 +177,7 @@ function caretWord(state: EditorState): string | null {
 
 /** Lines with a find match, while the find bar is open. Capped; past the cap the strip is full anyway. */
 function findLines(state: EditorState): number[] {
-  if (!searchPanelOpen(state)) return [];
+  if (!searchPanelOpen(state) || state.doc.length > SCAN_LIMIT) return [];
   const query = getSearchQuery(state);
   if (!query.valid || !query.search) return [];
   const cursor = query.getCursor(state);
@@ -226,6 +226,7 @@ export function minimap(): Extension {
       private wordMarks: number[] = [];
       private findKey = "";
       private findMarks: number[] = [];
+      private scanTimer: number | null = null;
 
       constructor(view: EditorView) {
         this.view = view;
@@ -244,25 +245,48 @@ export function minimap(): Extension {
         this.schedule();
       }
 
+      private scheduleScan(): void {
+        if (this.scanTimer !== null) window.clearTimeout(this.scanTimer);
+        this.scanTimer = window.setTimeout(() => {
+          this.scanTimer = null;
+          const state = this.view.state;
+          const word = caretWord(state);
+          this.word = word;
+          this.wordMarks = word ? wordLines(state, word) : [];
+          const query = getSearchQuery(state);
+          const findKey = searchPanelOpen(state) ? `${query.search}\u0000${query.caseSensitive}${query.regexp}${query.wholeWord}` : "";
+          this.findKey = findKey;
+          this.findMarks = findKey ? findLines(state) : [];
+          this.schedule();
+        }, 180);
+      }
+
       update(update: ViewUpdate): void {
+        const query = getSearchQuery(update.state);
+        const findKey = searchPanelOpen(update.state) ? `${query.search}\u0000${query.caseSensitive}${query.regexp}${query.wholeWord}` : "";
+        let needsScan = false;
         if (update.selectionSet || update.docChanged) {
           const word = caretWord(update.state);
           if (word !== this.word || update.docChanged) {
             this.word = word;
-            this.wordMarks = word ? wordLines(update.state, word) : [];
+            if (!word) this.wordMarks = [];
+            else needsScan = true;
           }
         }
-        const query = getSearchQuery(update.state);
-        const findKey = searchPanelOpen(update.state) ? `${query.search}\u0000${query.caseSensitive}${query.regexp}${query.wholeWord}` : "";
         if (findKey !== this.findKey || (findKey && update.docChanged)) {
           this.findKey = findKey;
-          this.findMarks = findLines(update.state);
+          if (!findKey) this.findMarks = [];
+          else needsScan = true;
         }
+        if (needsScan) this.scheduleScan();
         if (this.runs.size > 30_000) this.runs.clear();
-        this.schedule();
+        if (update.docChanged || update.selectionSet || update.viewportChanged || update.geometryChanged) {
+          this.schedule();
+        }
       }
 
       destroy(): void {
+        if (this.scanTimer !== null) window.clearTimeout(this.scanTimer);
         this.resizer.disconnect();
         this.view.scrollDOM.removeEventListener("scroll", this.onScroll);
         window.removeEventListener("panel-theme-change", this.onTheme);

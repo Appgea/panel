@@ -188,18 +188,33 @@ export function analyzeChanges(before: string, after: string): DiffAnalysis {
     else groups.push({ ...block });
   }
 
+  let totalAfter = 0;
+  for (const row of rows) if (row.kind !== "del") totalAfter += 1;
+  let cursor = 0;
+  let afterRunning = 0;
+
   for (const [number, group] of groups.entries()) {
-    const beforeGroup = rows.slice(0, group.start);
+    while (cursor < group.start) {
+      if (rows[cursor].kind !== "del") afterRunning += 1;
+      cursor += 1;
+    }
+    const afterIndex = afterRunning;
     const body = rows.slice(group.start, group.end);
-    const afterIndex = beforeGroup.filter((row) => row.kind !== "del").length;
-    const afterCount = body.filter((row) => row.kind !== "del").length;
-    const beforeLines = body.filter((row) => row.kind !== "add").map((row) => row.text);
-    const changedAfter = body
-      .filter((row) => row.kind === "add" && row.after !== undefined)
-      .map((row) => row.after!);
-    const anchor = Math.max(1, Math.min(split(after).length, afterIndex + 1));
-    const fromLine = changedAfter.length ? Math.min(...changedAfter) : anchor;
-    const toLine = changedAfter.length ? Math.max(...changedAfter) : anchor;
+    let afterCount = 0;
+    const beforeLines: string[] = [];
+    let minAfter = Number.POSITIVE_INFINITY;
+    let maxAfter = 0;
+    for (const row of body) {
+      if (row.kind !== "del") afterCount += 1;
+      if (row.kind !== "add") beforeLines.push(row.text);
+      if (row.kind === "add" && row.after !== undefined) {
+        if (row.after < minAfter) minAfter = row.after;
+        if (row.after > maxAfter) maxAfter = row.after;
+      }
+    }
+    const anchor = Math.max(1, Math.min(totalAfter || 1, afterIndex + 1));
+    const fromLine = maxAfter > 0 ? minAfter : anchor;
+    const toLine = maxAfter > 0 ? maxAfter : anchor;
     changes.hunks.push({
       id: `${number}:${group.start}:${group.end}`,
       line: fromLine,

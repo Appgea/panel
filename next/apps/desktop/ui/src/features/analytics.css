@@ -31,9 +31,8 @@
   display: flex; align-items: flex-start; justify-content: space-between; gap: 18px;
   margin: 0;
   padding: clamp(18px, 3vw, 36px) clamp(18px, 3vw, 36px) 14px;
-  background: color-mix(in oklab, var(--bg) 91%, transparent);
+  background: color-mix(in oklab, var(--bg) 96%, transparent);
   border-bottom: 1px solid color-mix(in oklab, var(--line-soft) 70%, transparent);
-  backdrop-filter: blur(14px);
 }
 .an-head-copy small, .an-setup-copy small { color: var(--an); font-size: var(--text-xs); font-weight: 750; letter-spacing: .16em; }
 .an-head-copy h2 { margin: 3px 0 0; color: var(--ink); font-size: 23px; letter-spacing: -.025em; }
@@ -184,11 +183,6 @@
 .an-action {
   position: relative; overflow: hidden; min-height: 112px; padding: 12px 13px; border-radius: 11px; background: var(--bg-raised);
   border: 1px solid var(--line-soft); border-top: 2px solid var(--tone, var(--line));
-  transition: transform var(--fast) var(--ease), border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
-}
-.an-action:hover {
-  transform: translateY(-2px); border-color: color-mix(in oklab, var(--tone) 35%, var(--line));
-  box-shadow: 0 10px 24px color-mix(in oklab, var(--tone) 8%, transparent);
 }
 .an-action::after {
   content: ""; position: absolute; right: -22px; bottom: -32px; width: 82px; height: 82px;

@@ -30,54 +30,47 @@ fn read_raw() -> Result<(String, Value), String> {
     }
 }
 
-/// The whole document. A missing file reads as no flags, not as an error.
 #[tauri::command]
-pub fn flags_read() -> Result<Value, String> {
-    read_raw().map(|(_, doc)| doc)
+pub async fn flags_read() -> Result<Value, String> {
+    crate::off_main(|| read_raw().map(|(_, doc)| doc)).await
 }
 
-/// One change, read-modify-written, so a script or agent editing another flag is kept.
-/// No `repo` sets the default. A `repo` with no `on` drops that repo's override.
-///
-/// Just before the rename it reads the file again. Changed since the first read: someone else
-/// wrote it, so it starts over from their version rather than drop their edit. Best effort: an
-/// edit landing in the instant between that check and the rename is still lost. The other
-/// writers are a person and an agent editing by hand, so a lock both sides honour is not worth it.
 #[tauri::command]
-pub fn flags_set(name: String, repo: Option<String>, on: Option<bool>) -> Result<Value, String> {
-    for _ in 0..5 {
-        let (before, mut doc) = read_raw()?;
-        apply(&mut doc, &name, repo.as_deref(), on)?;
-        let path = flags_path();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |time| time.subsec_nanos());
-        // A unique temp name, so two writers never share one. Rename means no reader sees half a file.
-        let temp = path.with_extension(format!("json.{}.{nanos}.tmp", std::process::id()));
-        let bytes = serde_json::to_vec_pretty(&doc).map_err(|error| error.to_string())?;
-        std::fs::write(&temp, bytes).map_err(|error| {
-            let _ = std::fs::remove_file(&temp);
-            error.to_string()
-        })?;
-        // Unreadable now, or changed: either way this temp is not the file to keep.
-        match read_raw() {
-            Ok((now, _)) if now == before => {}
-            Ok(_) => {
+pub async fn flags_set(name: String, repo: Option<String>, on: Option<bool>) -> Result<Value, String> {
+    crate::off_main(move || {
+        for _ in 0..5 {
+            let (before, mut doc) = read_raw()?;
+            apply(&mut doc, &name, repo.as_deref(), on)?;
+            let path = flags_path();
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| time.subsec_nanos());
+            let temp = path.with_extension(format!("json.{}.{nanos}.tmp", std::process::id()));
+            let bytes = serde_json::to_vec_pretty(&doc).map_err(|error| error.to_string())?;
+            std::fs::write(&temp, bytes).map_err(|error| {
                 let _ = std::fs::remove_file(&temp);
-                continue;
+                error.to_string()
+            })?;
+            match read_raw() {
+                Ok((now, _)) if now == before => {}
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&temp);
+                    continue;
+                }
+                Err(error) => {
+                    let _ = std::fs::remove_file(&temp);
+                    return Err(error);
+                }
             }
-            Err(error) => {
+            std::fs::rename(&temp, &path).map_err(|error| {
                 let _ = std::fs::remove_file(&temp);
-                return Err(error);
-            }
+                error.to_string()
+            })?;
+            return Ok(doc);
         }
-        std::fs::rename(&temp, &path).map_err(|error| {
-            let _ = std::fs::remove_file(&temp);
-            error.to_string()
-        })?;
-        return Ok(doc);
-    }
-    Err("flags.json kept changing while saving. Try again.".into())
+        Err("flags.json kept changing while saving. Try again.".into())
+    })
+    .await
 }
 
 fn apply(doc: &mut Value, name: &str, repo: Option<&str>, on: Option<bool>) -> Result<(), String> {

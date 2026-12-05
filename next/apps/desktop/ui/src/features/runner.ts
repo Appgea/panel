@@ -364,8 +364,9 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
     if (!openState) return;
     const pre = deck.querySelector<HTMLElement>(`[data-run="${CSS.escape(session)}"] .run-log`);
     if (!pre || pre.hidden) return;
+    const pinned = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 28;
     pre.textContent = logText(session);
-    pre.scrollTop = pre.scrollHeight;
+    if (pinned) pre.scrollTop = pre.scrollHeight;
   };
 
   const scheduleLogPaint = (session: string): void => {
@@ -1850,12 +1851,11 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
       const membership =
         projects.map((p) => p.id).join("|") !== snapshot.map((p) => p.id).join("|");
       snapshot = projects;
-      // A project came or went: its runnability is unknown, so re-ask before redrawing the grid.
       if (membership) {
-        build();
         refreshInventory();
-      } else if (key(projects) !== before) {
-        build();
+      } else if (key(projects) === before) {
+        paintAll();
+        return;
       }
       paintAll();
     },

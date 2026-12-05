@@ -276,8 +276,24 @@ export function mountDebugger(host: HTMLElement, events: DebuggerEvents): Debugg
     paintTargets(state);
     paintStack(state);
     paintBreakpoints(state);
+    paintOutput(state);
+  }
+
+  let outputFrame = 0;
+
+  function paintOutput(state: ProjectDebug): void {
+    const pinned = output.scrollHeight - output.scrollTop - output.clientHeight < 28;
     output.textContent = state.output.join("");
-    output.scrollTop = output.scrollHeight;
+    if (pinned) output.scrollTop = output.scrollHeight;
+  }
+
+  function scheduleOutput(): void {
+    if (outputFrame) return;
+    outputFrame = requestAnimationFrame(() => {
+      outputFrame = 0;
+      const state = current();
+      if (state) paintOutput(state);
+    });
   }
 
   function paintProfiles(state: ProjectDebug): void {
@@ -535,7 +551,8 @@ export function mountDebugger(host: HTMLElement, events: DebuggerEvents): Debugg
         }
         case "output":
           appendOutput(state, text(message.body?.output));
-          break;
+          if (project === envelope.project) scheduleOutput();
+          return;
         case "exited":
         case "terminated":
           state.phase = "ended";

@@ -138,6 +138,12 @@ export function mountFleet(screen: HTMLElement, events: FleetEvents): FleetHandl
     if (mode === "live" && last) paint(last);
   }
 
+  let designLoading: Promise<void> | null = null;
+  let slowBusy = false;
+  document.addEventListener("visibilitychange", () => {
+    if (visible && mode === "live" && !document.hidden) void read();
+  });
+
   function setMode(m: "live" | "design"): void {
     if (m === mode && (m === "live" || design)) return;
     mode = m;
@@ -152,19 +158,25 @@ export function mountFleet(screen: HTMLElement, events: FleetEvents): FleetHandl
     if (m === "live") {
       design?.close();
       void read();
-      timer = window.setInterval(() => void read(), EVERY);
+      timer = window.setInterval(() => {
+        if (!document.hidden) void read();
+      }, EVERY);
       return;
     }
     if (design) return design.open();
+    if (designLoading) return;
     designRoot.textContent = "Opening Fleet Design…";
-    void import("./fleet_design")
+    designLoading = import("./fleet_design")
       .then(({ mountDesign }) => {
-        if (!events.design) return;
+        if (!events.design || design) return;
         design = mountDesign(designRoot, events.design);
         if (mode === "design" && visible) design.open();
       })
       .catch((reason: unknown) => {
         designRoot.textContent = `Fleet Design could not open: ${errorText(reason, "it did not load")}`;
+      })
+      .finally(() => {
+        designLoading = null;
       });
   }
 
@@ -198,21 +210,27 @@ export function mountFleet(screen: HTMLElement, events: FleetEvents): FleetHandl
   }
 
   async function readSlow(): Promise<void> {
-    slowAt = Date.now();
-    const short = shortDay === new Date(slowAt).toDateString();
-    const [d, c, ch] = await Promise.all([
-      events.day ? events.day(hoursBack(slowAt, short ? 0 : 1)).catch(() => null) : Promise.resolve(null),
-      events.calls ? events.calls().catch(() => null) : Promise.resolve(null),
-      events.changes ? events.changes().catch(() => null) : Promise.resolve(null),
-    ]);
-    if (d && !d.error) day = d;
-    if (c) calls = c;
-    if (ch) changes = ch;
-    if (game.score.partial && !short) {
-      shortDay = new Date(slowAt).toDateString();
-      slowAt = 0;
+    if (slowBusy) return;
+    slowBusy = true;
+    try {
+      slowAt = Date.now();
+      const short = shortDay === new Date(slowAt).toDateString();
+      const [d, c, ch] = await Promise.all([
+        events.day ? events.day(hoursBack(slowAt, short ? 0 : 1)).catch(() => null) : Promise.resolve(null),
+        events.calls ? events.calls().catch(() => null) : Promise.resolve(null),
+        events.changes ? events.changes().catch(() => null) : Promise.resolve(null),
+      ]);
+      if (d && !d.error) day = d;
+      if (c) calls = c;
+      if (ch) changes = ch;
+      if (game.score.partial && !short) {
+        shortDay = new Date(slowAt).toDateString();
+        slowAt = 0;
+      }
+      if (last && visible && mode === "live") paint(last);
+    } finally {
+      slowBusy = false;
     }
-    if (last && visible && mode === "live") paint(last);
   }
 
   async function read(): Promise<void> {
@@ -246,7 +264,9 @@ export function mountFleet(screen: HTMLElement, events: FleetEvents): FleetHandl
       paintMode();
       void read();
       window.clearInterval(timer);
-      timer = window.setInterval(() => void read(), EVERY);
+      timer = window.setInterval(() => {
+        if (!document.hidden) void read();
+      }, EVERY);
     },
     clear() {
       visible = false;

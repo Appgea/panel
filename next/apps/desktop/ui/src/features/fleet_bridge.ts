@@ -126,10 +126,13 @@ export function mountBridge(root: HTMLElement, events: BridgeEvents): BridgeHand
     if (!events.newCommander || newBtn.disabled) return;
     newBtn.disabled = true;
     newBtn.textContent = "Starting…";
-    void events.newCommander().then((ok) => {
-      newBtn.disabled = false;
-      newBtn.textContent = ok ? "New session" : "Did not start";
-    });
+    void events
+      .newCommander()
+      .catch(() => false)
+      .then((ok) => {
+        newBtn.disabled = false;
+        newBtn.textContent = ok ? "New session" : "Did not start";
+      });
   });
 
   const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "xMidYMid meet", role: "img", "aria-label": "Apps as planets, with the fleet's units around them" });
@@ -526,25 +529,33 @@ export function mountBridge(root: HTMLElement, events: BridgeEvents): BridgeHand
       pick(id);
     } else if (e.key === "Escape" && picked) pick(null);
   });
+  let hoveredUnit: string | null = null;
   space.addEventListener("mousemove", (e) => {
     const id = unitAt(e);
     const u = id ? data?.view.units?.find((x) => x.id === id) : null;
     if (!u || !drawer.hidden) {
+      hoveredUnit = null;
       tip.hidden = true;
       return;
     }
-    const words = briefSaid(u);
-    const step = lastStep(u);
-    const tipNodes: (HTMLElement | Text)[] = [h("b", "", unitName(u)), document.createTextNode(plain(mission(u).title))];
-    if (words) tipNodes.push(h("div", "br-tip-said", words));
-    if (step) tipNodes.push(h("div", "br-tip-did", `${step.at} · ${step.text}`));
-    tip.replaceChildren(...tipNodes);
+    if (hoveredUnit !== id) {
+      hoveredUnit = id;
+      const words = briefSaid(u);
+      const step = lastStep(u);
+      const tipNodes: (HTMLElement | Text)[] = [h("b", "", unitName(u)), document.createTextNode(plain(mission(u).title))];
+      if (words) tipNodes.push(h("div", "br-tip-said", words));
+      if (step) tipNodes.push(h("div", "br-tip-did", `${step.at} · ${step.text}`));
+      tip.replaceChildren(...tipNodes);
+    }
     const r = space.getBoundingClientRect();
     tip.style.left = `${Math.max(8, Math.min(e.clientX - r.left + 14, r.width - 240))}px`;
     tip.style.top = `${e.clientY - r.top + 14}px`;
     tip.hidden = false;
   });
-  space.addEventListener("mouseleave", () => (tip.hidden = true));
+  space.addEventListener("mouseleave", () => {
+    hoveredUnit = null;
+    tip.hidden = true;
+  });
 
   return {
     paint(d) {

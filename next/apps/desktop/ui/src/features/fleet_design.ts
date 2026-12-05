@@ -645,13 +645,19 @@ export function mountDesign(root: HTMLElement, events: DesignEvents): DesignHand
     main.scrollTop = scroll;
   }
 
+  let active = false;
+  let disposed = false;
+  let trustGen = 0;
+
   async function loadTrust(): Promise<void> {
     window.clearTimeout(trustTimer);
+    const gen = ++trustGen;
     try {
       trust = await events.trust();
     } catch (e) {
       trust = { error: String(e) };
     }
+    if (!active || disposed || gen !== trustGen) return;
     if (page.type !== "home" && page.type !== "classes") paintMain();
     if (trust?.pending) trustTimer = window.setTimeout(() => void loadTrust(), 20_000);
   }
@@ -659,6 +665,7 @@ export function mountDesign(root: HTMLElement, events: DesignEvents): DesignHand
   async function load(): Promise<void> {
     try {
       const reply = await events.load();
+      if (!active || disposed) return;
       if (reply.error) {
         main.replaceChildren(h("p", "fd-error", `Could not read the fleet: ${reply.error}`));
         return;
@@ -667,6 +674,7 @@ export function mountDesign(root: HTMLElement, events: DesignEvents): DesignHand
       paintList();
       paintMain();
     } catch (e) {
+      if (!active || disposed) return;
       main.replaceChildren(h("p", "fd-error", `Could not read the fleet: ${String(e)}`));
     }
   }
@@ -674,13 +682,19 @@ export function mountDesign(root: HTMLElement, events: DesignEvents): DesignHand
   main.replaceChildren(h("p", "fd-hint fd-pad", "Reading the fleet…"));
   return {
     open() {
+      active = true;
       void load();
       void loadTrust();
     },
     close() {
+      active = false;
+      trustGen++;
       window.clearTimeout(trustTimer);
     },
     dispose() {
+      active = false;
+      disposed = true;
+      trustGen++;
       window.clearTimeout(trustTimer);
       window.clearTimeout(copiedTimer);
       root.replaceChildren();

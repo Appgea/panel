@@ -433,13 +433,8 @@ fn start_and_wait(avd: &str, cold: bool, appear: Duration) -> Result<String, Str
         .spawn()
         .map_err(|error| format!("could not start the emulator: {error}"))?;
 
-    match wait_for_boot(avd, &before, appear) {
+    match wait_for_boot(avd, &before, appear, &mut child) {
         Ok(serial) => Ok(serial),
-        // A boot that fails must not leave the machine holding the corpse. This is not tidiness:
-        // the emulator refuses to start an AVD that is already running ("Running multiple
-        // emulators with the same AVD"), so one abandoned process turns a single slow boot into
-        // an AVD that can never be used again until somebody finds it in Activity Monitor. It is
-        // also what makes the snapshot retry above possible at all.
         Err(error) => {
             let _ = child.kill();
             let _ = child.wait();
@@ -448,12 +443,17 @@ fn start_and_wait(avd: &str, cold: bool, appear: Duration) -> Result<String, Str
     }
 }
 
-/// Watch a just-started emulator until it can take a build. Two waits, not one, because they fail
-/// differently and the human deserves to be told which: the device appearing on `adb devices` at
-/// all, and then the guest OS finishing its own boot.
-fn wait_for_boot(avd: &str, before: &HashSet<String>, appear: Duration) -> Result<String, String> {
+fn wait_for_boot(
+    avd: &str,
+    before: &HashSet<String>,
+    appear: Duration,
+    child: &mut std::process::Child,
+) -> Result<String, String> {
     let started = Instant::now();
     let serial = loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("{avd} exited early ({status}) before appearing on adb"));
+        }
         if started.elapsed() > appear {
             return Err(format!(
                 "{avd} never appeared on adb — check it opens in Android Studio"
@@ -465,10 +465,6 @@ fn wait_for_boot(avd: &str, before: &HashSet<String>, appear: Duration) -> Resul
             .map(|(serial, ..)| serial)
             .filter(|serial| serial.starts_with("emulator-") && !before.contains(serial))
             .collect();
-        // Match by AVD when the console will say, so two emulators started at once cannot be
-        // confused for each other; fall back to "the one new serial" when it will not. `emu avd
-        // name` only answers once the device is out of `offline`, which is why this keeps polling
-        // rather than deciding on the first sighting.
         if let Some(found) = fresh
             .iter()
             .find(|serial| avd_of(serial).as_deref() == Some(avd))
@@ -481,6 +477,9 @@ fn wait_for_boot(avd: &str, before: &HashSet<String>, appear: Duration) -> Resul
     };
 
     while getprop(&serial, "sys.boot_completed") != "1" {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("{avd} exited early ({status}) while booting"));
+        }
         if started.elapsed() > BOOT {
             return Err(format!("{avd} started but never finished booting"));
         }

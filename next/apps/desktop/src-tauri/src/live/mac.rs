@@ -5,6 +5,50 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn getloadavg(loadavg: *mut f64, nelem: i32) -> i32;
+}
+
+fn cpu_cores() -> u32 {
+    static CORES: OnceLock<u32> = OnceLock::new();
+    *CORES.get_or_init(|| {
+        std::thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(0)
+    })
+}
+
+fn load_avg_1m() -> f32 {
+    #[cfg(unix)]
+    {
+        let mut avg = [0.0f64; 1];
+        if unsafe { getloadavg(avg.as_mut_ptr(), 1) } == 1 {
+            return avg[0] as f32;
+        }
+    }
+    0.0
+}
+
+fn thermal_hot() -> bool {
+    static CACHE: OnceLock<Mutex<(Instant, bool)>> = OnceLock::new();
+    let cell = CACHE.get_or_init(|| Mutex::new((Instant::now() - Duration::from_secs(60), false)));
+    let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.0.elapsed() < Duration::from_secs(15) {
+        return guard.1;
+    }
+    let therm = Command::new("pmset")
+        .args(["-g", "therm"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    let is_hot = hot(&therm);
+    *guard = (Instant::now(), is_hot);
+    is_hot
+}
 
 #[derive(Debug, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -65,14 +109,10 @@ pub struct Bay {
 }
 
 pub fn read(procs: &HashMap<u32, super::Proc>, agent_pids: &HashMap<u32, String>) -> Mac {
-    let sysctl = |key: &str| Command::new("sysctl").args(["-n", key]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-    let load = sysctl("vm.loadavg")
-        .and_then(|s| s.trim_matches(|c| c == '{' || c == '}').split_whitespace().next().and_then(|v| v.parse().ok()))
-        .unwrap_or(0.0);
-    let cores = sysctl("hw.ncpu").and_then(|s| s.parse().ok()).unwrap_or(0);
-    let therm = Command::new("pmset").args(["-g", "therm"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    let load = load_avg_1m();
+    let cores = cpu_cores();
     let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-    Mac { load, cores, hot: hot(&therm), bays: bays(procs, agent_pids), quota: quota(now_s) }
+    Mac { load, cores, hot: thermal_hot(), bays: bays(procs, agent_pids), quota: quota(now_s) }
 }
 
 fn hot(therm: &str) -> bool {

@@ -255,8 +255,10 @@ fn refresh(scan: &mut Scan, path: &Path) {
 pub(super) fn sessions(days: u64, texts: bool) -> Vec<Found> {
     let paths = recent_transcripts(days);
     let mut cache = cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let keep: HashSet<&PathBuf> = paths.iter().collect();
-    cache.retain(|path, _| keep.contains(path));
+    if cache.len() > 2000 {
+        let keep: HashSet<&PathBuf> = paths.iter().collect();
+        cache.retain(|path, _| keep.contains(path) || path.exists());
+    }
     let mut out = Vec::new();
     for path in &paths {
         let scan = cache.entry(path.clone()).or_default();

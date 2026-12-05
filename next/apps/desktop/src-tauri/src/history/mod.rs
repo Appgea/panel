@@ -285,8 +285,10 @@ pub(crate) fn cached(
     read: impl Fn(&Path) -> Option<Found>,
 ) -> Vec<(PathBuf, Found)> {
     let mut cache = cache.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let keep: HashSet<&PathBuf> = paths.iter().collect();
-    cache.retain(|path, _| keep.contains(path));
+    if cache.len() > 2000 {
+        let keep: HashSet<&PathBuf> = paths.iter().collect();
+        cache.retain(|path, _| keep.contains(path) || path.exists());
+    }
     let mut out = Vec::new();
     for path in paths {
         let Some(now) = stamp(path) else { continue };
@@ -393,19 +395,26 @@ pub(crate) fn sqlite(path: &Path) -> Result<rusqlite::Connection, String> {
 /// Every reader's sessions over `days`, plus a line per reader whose store failed.
 /// `texts` asks for the prompts and replies search runs over; the list leaves them behind.
 fn collect(days: u64, roots: &[(String, PathBuf)], texts: bool) -> (Vec<Found>, Vec<String>) {
+    let results: [(&str, Result<Vec<Found>, String>); 6] = std::thread::scope(|s| {
+        let h_claude = s.spawn(|| Ok(claude::sessions(days, texts)));
+        let h_codex = s.spawn(|| codex::sessions(days));
+        let h_grok = s.spawn(|| Ok(grok::sessions(days, texts)));
+        let h_opencode = s.spawn(|| opencode::sessions(days, texts));
+        let h_gemini = s.spawn(|| Ok(gemini::sessions(days, roots, texts)));
+        let h_dsh = s.spawn(|| Ok(dsh::sessions(days, texts)));
+        [
+            ("Claude", h_claude.join().unwrap_or_else(|_| Err("panicked".into()))),
+            ("Codex", h_codex.join().unwrap_or_else(|_| Err("panicked".into()))),
+            ("Grok", h_grok.join().unwrap_or_else(|_| Err("panicked".into()))),
+            ("opencode", h_opencode.join().unwrap_or_else(|_| Err("panicked".into()))),
+            ("Gemini", h_gemini.join().unwrap_or_else(|_| Err("panicked".into()))),
+            ("DeepSeek Harness", h_dsh.join().unwrap_or_else(|_| Err("panicked".into()))),
+        ]
+    });
     let mut found = Vec::new();
     let mut problems = Vec::new();
-    type Reader<'a> = &'a dyn Fn() -> Result<Vec<Found>, String>;
-    let readers: [(&str, Reader); 6] = [
-        ("Claude", &|| Ok(claude::sessions(days, texts))),
-        ("Codex", &|| codex::sessions(days)),
-        ("Grok", &|| Ok(grok::sessions(days, texts))),
-        ("opencode", &|| opencode::sessions(days, texts)),
-        ("Gemini", &|| Ok(gemini::sessions(days, roots, texts))),
-        ("DeepSeek Harness", &|| Ok(dsh::sessions(days, texts))),
-    ];
-    for (name, read) in readers {
-        match read() {
+    for (name, res) in results {
+        match res {
             Ok(mut sessions) => found.append(&mut sessions),
             Err(reason) => problems.push(format!("{name}: {reason}")),
         }
@@ -548,7 +557,7 @@ pub fn live_conversation(
     let found = match agent {
         "codex" => codex::sessions(days).ok()?,
         "grok" => grok::sessions(days, false),
-        "opencode" => opencode::sessions(days, false).ok()?,
+        "opencode" => opencode::live_sessions(days).ok()?,
         "dshline" => dsh::sessions(days, false),
         _ => return None,
     };

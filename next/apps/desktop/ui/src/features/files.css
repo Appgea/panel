@@ -792,7 +792,7 @@ body.is-cmd-held .files-root .ed-surface .cm-content { cursor: alias; }
   text-align: right;
 }
 .ed-diff-sign { text-align: center; font-weight: 700; }
-.ed-diff-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ed-diff-text { min-width: 0; }
 
 /* Tinted rows, not tinted text — the code has to stay readable while the row states its side. */
 .ed-diff-row.is-add {

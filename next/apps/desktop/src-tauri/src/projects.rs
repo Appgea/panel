@@ -1729,6 +1729,8 @@ fn describe(status: &str) -> String {
 pub(crate) fn git(path: &Path, args: &[&str]) -> Option<String> {
     let out = crate::platform::command("git")
         .current_dir(path)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .args(args)
         .output()
         .ok()?;

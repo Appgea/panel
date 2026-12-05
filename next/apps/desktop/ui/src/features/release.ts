@@ -206,6 +206,7 @@ function flagsFor(run: Run, screen: HTMLElement): string[] {
 
 async function runStep(run: Run, app: string, screen: HTMLElement): Promise<void> {
   if (screen.dataset.starting === "1") return;
+  if (isDryRun(screen) && NO_DRY_RUN.has(run.step)) return;
   if (
     run.gate &&
     !isDryRun(screen) &&
@@ -845,14 +846,15 @@ export function mountRelease(host: HTMLElement, events: ReleaseEvents = {}): Rel
       // flagsFor() has one selector to read no matter which mode drew it.
       const mirror = field<HTMLInputElement>(screen, "[data-rel=dry-run]");
       const real = field<HTMLInputElement>(host, "header [data-rel=dry-run]");
-      mirror.checked = real.checked;
-      real.onchange = () => {
+      const syncDryRun = (): void => {
         mirror.checked = real.checked;
-        for (const control of screen.querySelectorAll<HTMLButtonElement>(".rel-plat-action .rel-btn")) {
+        for (const control of screen.querySelectorAll<HTMLButtonElement>("[data-step]")) {
           const step = control.dataset.step ?? "";
           if (NO_DRY_RUN.has(step)) control.disabled = real.checked;
         }
       };
+      syncDryRun();
+      real.onchange = syncDryRun;
       void fillLive(screen, requestedPath, platforms);
     } catch (error) {
       if (requested !== loadId) return;

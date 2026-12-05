@@ -308,10 +308,7 @@ export function mountQuickOpen(options: QuickOpenOptions): QuickOpen {
       line.textContent = typedLine ? `:${typedLine}` : target.line ? `:${target.line}` : (target.label ?? identity.label);
       row.append(icon, body, line);
       row.addEventListener("mouseenter", () => {
-        if (index !== position) {
-          index = position;
-          render();
-        }
+        if (index !== position) selectRow(position, false);
       });
       row.addEventListener("click", () => choose(target));
       frag.append(row);
@@ -319,13 +316,26 @@ export function mountQuickOpen(options: QuickOpenOptions): QuickOpen {
     if (!visible.length) {
       const none = document.createElement("p");
       none.className = "nav-picker-empty";
-      /* Mid-fetch there is nothing to report yet — saying "no matches" would be a lie that
-         corrects itself a moment later, which reads as a bug. */
       none.textContent = awaiting ? "Looking…" : (options.emptyText ?? "Nothing matches.");
       frag.append(none);
     }
     list.replaceChildren(frag);
     list.querySelector(".is-selected")?.scrollIntoView({ block: "nearest" });
+  }
+
+  function selectRow(next: number, scroll: boolean): void {
+    const prev = list.children[index] as HTMLElement | undefined;
+    if (prev) {
+      prev.classList.remove("is-selected");
+      prev.setAttribute("aria-selected", "false");
+    }
+    index = next;
+    const cur = list.children[index] as HTMLElement | undefined;
+    if (cur) {
+      cur.classList.add("is-selected");
+      cur.setAttribute("aria-selected", "true");
+      if (scroll) cur.scrollIntoView({ block: "nearest" });
+    }
   }
 
   function openWith(next: QuickOpenList): void {
@@ -378,11 +388,11 @@ export function mountQuickOpen(options: QuickOpenOptions): QuickOpen {
     if (event.key === "Escape") {
       close();
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      index = Math.max(
+      const next = Math.max(
         0,
         Math.min(visible.length - 1, MAX_ROWS - 1, index + (event.key === "ArrowDown" ? 1 : -1)),
       );
-      render();
+      selectRow(next, true);
     } else if (event.key === "Enter") {
       const target = visible[index];
       if (target) choose(target);

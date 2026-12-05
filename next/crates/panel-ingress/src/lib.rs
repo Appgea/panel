@@ -377,7 +377,7 @@ impl Ingress {
             header.field.equiv("Content-Type") && header.value.as_str().starts_with("application/json")
         });
         let mut raw = String::new();
-        let _ = std::io::Read::read_to_string(request.as_reader(), &mut raw);
+        let _ = std::io::Read::read_to_string(&mut std::io::Read::take(request.as_reader(), 2 * 1024 * 1024), &mut raw);
         let body: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
 
         let reply = if let Some(event) = url.strip_prefix("/hook/") {
@@ -768,9 +768,13 @@ impl Ingress {
         );
 
         let answer = {
+            let deadline = std::time::Instant::now() + timeout;
             let mut slot_answer = slot.answer.lock().unwrap();
             while slot_answer.is_none() {
-                let (next, timed_out) = slot.ready.wait_timeout(slot_answer, timeout).unwrap();
+                let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                    break;
+                };
+                let (next, timed_out) = slot.ready.wait_timeout(slot_answer, rem).unwrap();
                 slot_answer = next;
                 if timed_out.timed_out() {
                     break;
@@ -858,18 +862,20 @@ impl Ingress {
         let Some(after) = Self::read_tracked(&path) else {
             return;
         };
-        let pending = format!("{project}\0{session}\0{}", path.display());
+        let path_str = path.to_string_lossy();
+        let pending = format!("{project}\0{session}\0{path_str}");
         let before = {
             let mut log = self.changes.lock().unwrap();
-            log.take_pending(&pending)
+            log.take_pending(&pending).or_else(|| {
+                let key = format!("{project}\0{path_str}");
+                log.files
+                    .get(&key)
+                    .and_then(|steps| steps.last())
+                    .map(|step| step.after.clone())
+            })
         };
-        let before = before.or_else(|| {
-            self.file_changes(project, &path.to_string_lossy())
-                .last()
-                .map(|step| step.after.clone())
-        });
         if let Some(before) = before {
-            self.store_change(project, &path.to_string_lossy(), &before, &after, tool);
+            self.store_change(project, &path_str, &before, &after, tool);
         }
     }
 

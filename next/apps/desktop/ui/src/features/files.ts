@@ -549,8 +549,10 @@ export function mountFiles(host: HTMLElement, hooks: FilesHooks = {}): FilesHand
   let activePath: string | null = null;
   let project: string | null = null;
   let projectPath = "";
-  /** Semantic relationships for the open file. */
   const relationCache = new Map<string, RailFile[]>();
+  const readGen = new Map<string, number>();
+  const dirtyDirs = new Set<string>();
+  let dirtyTimer: number | null = null;
   let relationships: RailFile[] = [];
   let relationshipPath: string | null = null;
   let relationshipsLoading = false;
@@ -2605,6 +2607,14 @@ export function mountFiles(host: HTMLElement, hooks: FilesHooks = {}): FilesHand
   async function save(): Promise<void> {
     const tab = activePath ? tabs.get(activePath) : null;
     if (!tab || tab.kind !== "text") return;
+    if (tab.conflict) {
+      const ok = await confirmDialog(
+        `${tab.name} changed on disk while you had unsaved edits. Save your version and overwrite the agent's changes?`,
+        { okLabel: "Overwrite", danger: true },
+      );
+      if (!ok) return;
+      if (diffFor === tab.path) closeDiff();
+    }
     try {
       await saveTab(tab);
     } catch (error) {
@@ -2901,16 +2911,28 @@ export function mountFiles(host: HTMLElement, hooks: FilesHooks = {}): FilesHand
     markDirty(path: string): void {
       relationCache.clear();
       queueSymbols();
-      fileIndex = null; // the agent may have created or removed a file
-      if (project) void refreshGit(project);
-      // The agent may have created this file. The tree learns now, not on the next switch.
+      fileIndex = null;
       const relative = projectPath && path.startsWith(`${projectPath}/`) ? path.slice(projectPath.length + 1) : path;
-      void reloadFolder(dirname(relative).replace(/\/$/, ""));
-      if (activePath) void refreshRelationships(activePath, true);
+      dirtyDirs.add(dirname(relative).replace(/\/$/, ""));
+      if (dirtyTimer === null) {
+        const owner = project;
+        dirtyTimer = window.setTimeout(() => {
+          dirtyTimer = null;
+          const dirs = [...dirtyDirs];
+          dirtyDirs.clear();
+          if (owner && project === owner) {
+            void refreshGit(owner);
+            for (const dir of dirs) void reloadFolder(dir);
+            if (activePath) void refreshRelationships(activePath, true);
+          }
+        }, 250);
+      }
       const tab = findTab(path);
-      if (!tab || tab.kind !== "text") return; // not open, or not a text buffer — nothing to reconcile
+      if (!tab || tab.kind !== "text") return;
       if (!project) return;
       const here = project;
+      const gen = (readGen.get(tab.path) ?? 0) + 1;
+      readGen.set(tab.path, gen);
 
       void (async () => {
         let text: string;
@@ -2920,29 +2942,27 @@ export function mountFiles(host: HTMLElement, hooks: FilesHooks = {}): FilesHand
           fail(`${tab.name} changed on disk but could not be read — ${message(error)}`);
           return;
         }
-        if (project !== here || !tabs.has(tab.path)) return; // switched away while reading
+        if (project !== here || !tabs.has(tab.path) || readGen.get(tab.path) !== gen) return;
 
         if (tab.state.doc.toString() === text) {
-          // The agent landed on what the human already had. Nothing is in tension.
           tab.saved = tab.state.doc;
           tab.conflict = false;
           tab.incoming = null;
+          if (diffFor === tab.path) closeDiff();
           renderTabs();
           return;
         }
         if (!isDirty(tab)) {
-          // Nothing of theirs to lose: take the agent's write and flash the tab so the change
-          // is not silent.
           applyDisk(tab, text);
+          if (diffFor === tab.path) closeDiff();
           renderTabs();
           if (tab.path === activePath) paintChanges();
           flashTab(tab.path);
           return;
         }
-        // Both sides have work. Park the agent's copy, keep the human's buffer untouched, and
-        // let them choose. Nothing is written and nothing is discarded until they do.
         tab.conflict = true;
         tab.incoming = text;
+        if (diffFor === tab.path) openDiff(tab);
         renderTabs();
         flashTab(tab.path);
       })();

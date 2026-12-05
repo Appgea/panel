@@ -582,10 +582,10 @@ export function mountHistory(host: HTMLElement, events: HistoryEvents): HistoryH
     }, 220);
   };
 
-  /** Leave search, open the session's row and bring it into view. */
   const focusSession = (id: string): void => {
     find.value = "";
     query = "";
+    usage.hidden = false;
     expanded.add(id);
     paintSessions();
     const row = host.querySelector<HTMLElement>(`.hist-row[data-session="${CSS.escape(id)}"]`);
@@ -598,14 +598,15 @@ export function mountHistory(host: HTMLElement, events: HistoryEvents): HistoryH
     row.focus({ preventScroll: true });
   };
 
-  /* ------------------------------------------------------------ load */
+  let loadGeneration = 0;
 
   const load = (focus?: { query?: string; session?: string }): void => {
+    const gen = ++loadGeneration;
     tally.textContent = "Reading sessions…";
     tally.classList.remove("is-hot");
     void fetchHistory(days)
       .then((next) => {
-        if (!openState) return;
+        if (!openState || gen !== loadGeneration) return;
         data = next;
         paintAgents();
         paintUsage();
@@ -614,7 +615,7 @@ export function mountHistory(host: HTMLElement, events: HistoryEvents): HistoryH
         else paintSessions();
       })
       .catch((error: unknown) => {
-        if (!openState) return;
+        if (!openState || gen !== loadGeneration) return;
         tally.textContent = "";
         list.replaceChildren(make("div", "hist-none", errorText(error, "The session stores could not be read.")));
       });

@@ -172,10 +172,21 @@ fn apple_tooling() -> bool {
 /// Every target this project could be launched on right now, in picker order: its own device
 /// first, then the rest of its family, then the other families in `families_for` order.
 pub fn list_for(root: &Path, kind: &str, owner: &str) -> Vec<Target> {
+    list_for_filtered(root, kind, owner, true)
+}
+
+pub fn list_for_debug(root: &Path, kind: &str, owner: &str) -> Vec<Target> {
+    list_for_filtered(root, kind, owner, kind != "native")
+}
+
+fn list_for_filtered(root: &Path, kind: &str, owner: &str, include_ios: bool) -> Vec<Target> {
     let held = leases::held();
     let sims = sim::list_devices();
     let own = sim::own_device(&sims, root).map(|device| device.udid);
-    let families = families_for(root, kind);
+    let families: Vec<&str> = families_for(root, kind)
+        .into_iter()
+        .filter(|family| include_ios || *family != "ios")
+        .collect();
     // The Android app id is read once for the whole list, not once per device — and only when
     // there is an Android family to answer for, so an iOS-only project pays nothing for it.
     let package = families

@@ -16,6 +16,42 @@ fn database() -> Option<PathBuf> {
     Some(data.join("opencode").join("opencode.db")).filter(|path| path.is_file())
 }
 
+pub(super) fn live_sessions(days: u64) -> Result<Vec<Found>, String> {
+    let Some(path) = database() else {
+        return Ok(Vec::new());
+    };
+    let db = sqlite(&path)?;
+    let cutoff = super::cutoff_ms(days);
+    let error = |error: rusqlite::Error| error.to_string();
+    let mut query = db
+        .prepare("SELECT id, parent_id, directory, title, time_created, time_updated FROM session WHERE time_updated >= ?1")
+        .map_err(error)?;
+    let rows = query
+        .query_map([cutoff], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })
+        .map_err(error)?;
+    let mut out = Vec::new();
+    for (id, parent, directory, title, created, updated) in rows.flatten() {
+        let mut session = Found::new("opencode", Resume::Exact);
+        session.summary.id = id;
+        session.summary.cwd = directory;
+        session.summary.title = title;
+        session.saw(&iso_from_ms(created));
+        session.saw(&iso_from_ms(updated));
+        session.listed = parent.is_none();
+        out.push(session);
+    }
+    Ok(out)
+}
+
 pub(super) fn sessions(days: u64, texts: bool) -> Result<Vec<Found>, String> {
     let Some(path) = database() else {
         return Ok(Vec::new());

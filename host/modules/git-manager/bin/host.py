@@ -84,9 +84,8 @@ def main():
         if path == "/repos":
             return _respond(200, {"repos": gitops.detect_repos(qs("path"))})
         if path == "/pullable":
-            # fetch=1 (what the dashboard opens with) refreshes remotes first so `behind` is live.
             return _respond(200, {"pullable": gitops.pullable_repos(
-                qs("fetch") in ("1", "true"))})
+                qs("fetch") in ("1", "true"), qs("repo"))})
         if path == "/pushable":
             # The other direction of the same sweep: no fetch by default — `ahead` is local
             # knowledge, so the push list opens instantly.

@@ -8,6 +8,20 @@ import { defineConfig } from "vite";
 let sessionsActive = false;
 
 export default defineConfig({
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "codemirror",
+              test: /node_modules\/(@codemirror|@lezer|crelt|style-mod|w3c-keyname)\//,
+            },
+          ],
+        },
+      },
+    },
+  },
   plugins: [
     {
       name: "panel-defer-reload-during-sessions",

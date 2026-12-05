@@ -210,10 +210,11 @@
         var w = 0, h = 0, cx = 0, cy = 0, maxR = 0;
 
         function size() {
+          if (!canvas.isConnected) { window.removeEventListener("resize", size); return; }
           w = canvas.clientWidth; h = canvas.clientHeight;
           canvas.width = w * dpr; canvas.height = h * dpr;
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          cx = w / 2; cy = h * 0.42; /* the lockup's sky — stars radiate from behind it */
+          cx = w / 2; cy = h * 0.42;
           maxR = Math.hypot(w, h) / 2 + 40;
         }
         size();
@@ -235,7 +236,10 @@
 
         var start = performance.now();
         function tick(now) {
-          if (!canvas.isConnected || canvas.closest(".is-error")) return;
+          if (!canvas.isConnected || canvas.closest(".is-error")) {
+            window.removeEventListener("resize", size);
+            return;
+          }
           ctx.clearRect(0, 0, w, h);
           /* Ease into warp: gentle for the first beat, then cruising. */
           var v = 0.0035 + Math.min((now - start) / 3200, 1) * 0.0075;

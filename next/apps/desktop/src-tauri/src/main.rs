@@ -948,11 +948,11 @@ async fn debug_targets(project: String) -> Result<Vec<targets::Target>, String> 
         let found = find_project(&project)?;
         let kind = sim::kind_of(&found.path)
             .ok_or_else(|| "this project has no runnable target".to_string())?;
-        Ok(targets::list_for(
+        Ok(targets::list_for_debug(
             &found.path,
             kind,
             &format!("debug:{project}"),
-        ).into_iter().filter(|target| kind != "native" || target.family != "ios").collect())
+        ))
     })
     .await
 }
@@ -2035,8 +2035,7 @@ async fn session_memory(state: State<'_, DesktopState>) -> Result<HashMap<String
         .collect();
     off_main(move || {
         let pids: Vec<u32> = roots.iter().filter_map(|(_, pid)| *pid).collect();
-        let bytes = panel_terminal::tree_memory(&pids);
-        let busy = panel_terminal::running_tools(&pids);
+        let (bytes, busy) = panel_terminal::inspect_trees(&pids);
         Ok(roots
             .into_iter()
             .map(|(session, pid)| {
@@ -2995,9 +2994,16 @@ fn sim_targets_from(
 #[tauri::command]
 async fn run_inventory() -> Result<RunInventory, String> {
     off_main(|| {
-        let devices = sim::list_devices();
-        let android_devices = targets::android_devices();
-        let ios_devices = targets::ios_devices();
+        let (devices, android_devices, ios_devices) = std::thread::scope(|s| {
+            let h_sim = s.spawn(sim::list_devices);
+            let h_and = s.spawn(targets::android_devices);
+            let h_ios = s.spawn(targets::ios_devices);
+            (
+                h_sim.join().unwrap_or_default(),
+                h_and.join().unwrap_or_default(),
+                h_ios.join().unwrap_or_default(),
+            )
+        });
         let targets = sim_targets_from(&devices, &android_devices);
         let leases = leases::held();
         let idle = targets::idle_simulators(&devices, &leases)
@@ -3218,8 +3224,9 @@ fn set_attention(app: AppHandle, count: u32, alert: Option<Attention>) {
 }
 
 #[tauri::command]
-fn file_changes(state: State<'_, DesktopState>, project: String, path: String) -> Vec<ChangeStep> {
-    state.ingress.file_changes(&project, &path)
+async fn file_changes(state: State<'_, DesktopState>, project: String, path: String) -> Result<Vec<ChangeStep>, String> {
+    let ingress = state.ingress.clone();
+    off_main(move || Ok(ingress.file_changes(&project, &path))).await
 }
 
 #[tauri::command]
@@ -3722,7 +3729,7 @@ fn ensure_login_path() {
     const CLOSE: &str = "__END_PANEL_PATH__";
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
     let Ok(output) = crate::platform::command(&shell)
-        .args(["-ilc", &format!("printf '{OPEN}%s{CLOSE}' \"$PATH\"")])
+        .args(["-lc", &format!("printf '{OPEN}%s{CLOSE}' \"$PATH\"")])
         .output()
     else {
         return;

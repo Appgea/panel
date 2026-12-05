@@ -199,19 +199,80 @@ impl TerminalManager {
         let reader_writer = Arc::clone(&writer);
         let screen = Arc::new(Mutex::new(String::new()));
         let reader_screen = Arc::clone(&screen);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Option<String>>(64);
+        let flush_id = reader_id.clone();
+        thread::spawn(move || {
+            use std::time::{Duration, Instant};
+            const BATCH_WINDOW: Duration = Duration::from_millis(12);
+            const BATCH_MAX: usize = 64 * 1024;
+            let mut last_emit = Instant::now() - BATCH_WINDOW;
+            let mut pending = String::new();
+            while let Ok(msg) = rx.recv() {
+                let Some(chunk) = msg else {
+                    if !pending.is_empty() {
+                        sink(TerminalChunk {
+                            terminal_id: flush_id.clone(),
+                            data: std::mem::take(&mut pending),
+                            closed: false,
+                        });
+                    }
+                    sink(TerminalChunk {
+                        terminal_id: flush_id.clone(),
+                        data: String::new(),
+                        closed: true,
+                    });
+                    return;
+                };
+                if pending.is_empty() && last_emit.elapsed() >= BATCH_WINDOW {
+                    sink(TerminalChunk {
+                        terminal_id: flush_id.clone(),
+                        data: chunk,
+                        closed: false,
+                    });
+                    last_emit = Instant::now();
+                    continue;
+                }
+                pending.push_str(&chunk);
+                let deadline = Instant::now() + BATCH_WINDOW;
+                let mut closed = false;
+                while pending.len() < BATCH_MAX {
+                    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+                    match rx.recv_timeout(rem) {
+                        Ok(Some(more)) => pending.push_str(&more),
+                        Ok(None) => {
+                            closed = true;
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if !pending.is_empty() {
+                    sink(TerminalChunk {
+                        terminal_id: flush_id.clone(),
+                        data: std::mem::take(&mut pending),
+                        closed: false,
+                    });
+                    last_emit = Instant::now();
+                }
+                if closed {
+                    sink(TerminalChunk {
+                        terminal_id: flush_id.clone(),
+                        data: String::new(),
+                        closed: true,
+                    });
+                    return;
+                }
+            }
+        });
         thread::spawn(move || {
             let mut buffer = [0_u8; 8192];
-            // Holds the tail of a multi-byte character that a read stopped in the middle of, so
-            // it can be finished by the next read instead of being decoded — and corrupted — early.
             let mut carry: Vec<u8> = Vec::new();
             loop {
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => {
-                        sink(TerminalChunk {
-                            terminal_id: reader_id.clone(),
-                            data: String::new(),
-                            closed: true,
-                        });
+                        let _ = tx.send(None);
                         break;
                     }
                     Ok(read) => {
@@ -223,19 +284,15 @@ impl TerminalManager {
                             }
                         }
                         if data.is_empty() {
-                            continue; // the whole read was an unfinished character; wait for more
+                            continue;
                         }
-                        // Kept before it is sent: the UI may not be listening yet, and a screen
-                        // that starts at "whenever the window opened" is not the screen.
                         if let Ok(mut kept) = reader_screen.lock() {
                             kept.push_str(&data);
                             trim_screen(&mut kept);
                         }
-                        sink(TerminalChunk {
-                            terminal_id: reader_id.clone(),
-                            data,
-                            closed: false,
-                        });
+                        if tx.send(Some(data)).is_err() {
+                            break;
+                        }
                     }
                 }
             }
@@ -399,8 +456,13 @@ impl Drop for TerminalManager {
 /// unfinished tail is carried into the next read instead of being decoded early; only genuinely
 /// invalid bytes (never a normal `claude` stream) still collapse to one replacement char.
 fn decode_stream(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
+    if carry.is_empty() {
+        if let Ok(text) = std::str::from_utf8(chunk) {
+            return text.to_owned();
+        }
+    }
     carry.extend_from_slice(chunk);
-    let mut out = String::new();
+    let mut out = String::with_capacity(carry.len());
     loop {
         match std::str::from_utf8(carry) {
             Ok(text) => {
@@ -521,6 +583,21 @@ fn descendants(root: u32) -> Vec<u32> {
 /// Resident memory counts a page shared by two processes in both, so a sum reads a little high.
 /// It is for telling the heavy terminals from the light ones, not for accounting. A root that is
 /// already gone, and every root on Windows, is left out rather than reported as zero.
+pub fn inspect_trees(roots: &[u32]) -> (HashMap<u32, u64>, Option<std::collections::HashSet<u32>>) {
+    if roots.is_empty() {
+        return (HashMap::new(), Some(std::collections::HashSet::new()));
+    }
+    let Some(table) = ProcessTable::try_read() else {
+        return (HashMap::new(), None);
+    };
+    let bytes = roots
+        .iter()
+        .filter_map(|&root| Some((root, table.tree_bytes(root)?)))
+        .collect();
+    let busy = roots.iter().copied().filter(|&root| table.runs_tool(root)).collect();
+    (bytes, Some(busy))
+}
+
 pub fn tree_memory(roots: &[u32]) -> HashMap<u32, u64> {
     let table = ProcessTable::read();
     roots
@@ -538,26 +615,37 @@ pub fn tool_running(root: u32) -> bool {
     ProcessTable::try_read().is_none_or(|table| table.runs_tool(root))
 }
 
-/// SIGTERM, a second's grace to shut down cleanly, then SIGKILL for whatever is left.
+#[cfg(unix)]
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+#[cfg(unix)]
 fn end_all(pids: &[u32]) {
     if pids.is_empty() {
         return;
     }
-    let signal = |flag: &str, pids: &[u32]| {
-        std::process::Command::new("kill")
-            .arg(flag)
-            .args(pids.iter().map(u32::to_string))
-            .output()
-    };
-    let _ = signal("-TERM", pids);
+    const SIGTERM: i32 = 15;
+    const SIGKILL: i32 = 9;
+    let mut alive: Vec<i32> = pids.iter().filter_map(|&p| i32::try_from(p).ok()).filter(|&p| p > 0).collect();
+    for &pid in &alive {
+        unsafe { kill(pid, SIGTERM) };
+    }
     for _ in 0..20 {
         thread::sleep(std::time::Duration::from_millis(50));
-        // `kill -0` fails as soon as any pid in the list is gone, so each is asked on its own.
-        if !pids.iter().any(|pid| signal("-0", &[*pid]).is_ok_and(|out| out.status.success())) {
+        alive.retain(|&pid| unsafe { kill(pid, 0) } == 0);
+        if alive.is_empty() {
             return;
         }
     }
-    let _ = signal("-KILL", pids);
+    for &pid in &alive {
+        unsafe { kill(pid, SIGKILL) };
+    }
+}
+
+#[cfg(not(unix))]
+fn end_all(pids: &[u32]) {
+    let _ = pids;
 }
 
 /// `taskkill /T` walks the parent links Windows keeps, so an agent's dev servers and builds go

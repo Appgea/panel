@@ -15,9 +15,9 @@ surface, so this works for ANY session wired to this hook — not a special laun
 Fail-open: any error talking to the panel -> exit 0 with no output, so a module
 being slow or down can never block or break the turn.
 """
-import json, os, sys, urllib.request
+import http.client, json, os, sys
 
-BASE = "http://127.0.0.1:%s" % os.environ.get("PANEL_PORT", "7391")
+PORT = int(os.environ.get("PANEL_PORT", "7391"))
 
 
 def main():
@@ -31,26 +31,24 @@ def main():
         sys.exit(0)
 
     body = json.dumps({
-        # Panel gives every hosted agent an instance id. Carry it through the hook so two
-        # Claude terminals in the same project keep separate turns and file working sets.
         "instance": os.environ.get("PANEL_INSTANCE", ""),
         "cwd": payload.get("cwd") or os.getcwd(),
         "session_id": payload.get("session_id", ""),
         "tool_name": payload.get("tool_name", ""),
         "tool_input": payload.get("tool_input") or {},
         "prompt": payload.get("prompt", ""),
-        # Notification only: which kind of wait, and Claude's own sentence for it.
         "notification_type": payload.get("notification_type", ""),
         "message": payload.get("message", ""),
     }).encode()
 
     try:
-        req = urllib.request.Request(BASE + "/hook/" + event, data=body,
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=10) as r:
-            res = json.loads(r.read() or "{}")
+        conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=0.75)
+        conn.request("POST", "/hook/" + event, body=body, headers={"Content-Type": "application/json"})
+        r = conn.getresponse()
+        res = json.loads(r.read() or "{}")
+        conn.close()
     except Exception:
-        sys.exit(0)  # panel down / slow -> never touch the turn
+        sys.exit(0)
 
     ctx = (res.get("additionalContext") or "").strip()
     if ctx:

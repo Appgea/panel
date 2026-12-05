@@ -188,10 +188,11 @@ type Pane = {
   /** A selection was made and has not been copied yet. Set while the drag is in flight, acted on
    *  when the mouse comes up — see the copy-on-select note in add(). */
   pendingCopy: boolean;
-  /** The app turned on mode 2031 and wants a report when the theme flips. */
+  selecting: boolean;
   themeNotify: boolean;
-  /** The link under the pointer, so right-click can offer what to do with it. */
   hovered: TermLink | null;
+  lastCols: number;
+  lastRows: number;
 };
 
 /** Anything clickable in a terminal, whichever way it was printed. */
@@ -257,6 +258,8 @@ export type DeckEvents = {
 
 export class TerminalDeck {
   private readonly panes = new Map<string, Pane>();
+  private readonly byTerminal = new Map<string, { sessionId: string; pane: Pane }>();
+  private fitVisibleFrame = 0;
   /**
    * A fresh PTY can print its prompt before `start_session` returns to JavaScript. At that point
    * there is no pane to receive the event yet, so retain the small startup burst and replay it
@@ -279,12 +282,19 @@ export class TerminalDeck {
   private lent: { sessionId: string; observer: ResizeObserver } | null = null;
   /** Shared by every pane, remembered across restarts. See FONT_KEY above. */
   private fontSize = loadFontSize();
+  private closeContextMenu: (() => void) | null = null;
 
   constructor(
     private readonly host: HTMLElement,
     private readonly events: DeckEvents,
   ) {
-    this.observer = new ResizeObserver(() => this.fitVisible());
+    this.observer = new ResizeObserver(() => {
+      if (this.fitVisibleFrame) return;
+      this.fitVisibleFrame = requestAnimationFrame(() => {
+        this.fitVisibleFrame = 0;
+        this.fitVisible();
+      });
+    });
     this.observer.observe(host);
     // Repaint every live terminal when the app theme flips. xterm can't read CSS vars, so we
     // hand each pane the new palette object; the canvas re-renders its scrollback in place.
@@ -307,14 +317,19 @@ export class TerminalDeck {
   };
 
   private readonly onMouseUp = (): void => {
-    for (const pane of this.panes.values()) if (pane.pendingCopy) this.copySelection(pane);
+    for (const pane of this.panes.values()) {
+      const wasSelecting = pane.selecting;
+      pane.selecting = false;
+      if (pane.pendingCopy && wasSelecting) this.copySelection(pane);
+      else pane.pendingCopy = false;
+    }
   };
 
   private async attach(): Promise<void> {
     this.unlisten = await listen<TerminalChunk>("panel-terminal-output", ({ payload }) => {
-      for (const [sessionId, pane] of this.panes) {
-        if (pane.terminalId !== payload.terminalId) continue;
-        this.writeChunk(sessionId, pane, payload);
+      const hit = this.byTerminal.get(payload.terminalId);
+      if (hit) {
+        this.writeChunk(hit.sessionId, hit.pane, payload);
         return;
       }
       if (claimed.has(payload.terminalId)) return;
@@ -486,19 +501,25 @@ export class TerminalDeck {
 
   /** The right-click menu. One per deck, rebuilt on each open; any click or key elsewhere closes it. */
   private openMenu(pane: Pane, x: number, y: number, line = ""): void {
-    document.querySelector(".term-menu")?.remove();
+    this.closeContextMenu?.();
     const menu = make("div", "row-menu term-menu");
     menu.setAttribute("role", "menu");
     const close = (): void => {
       menu.remove();
       document.removeEventListener("mousedown", outside, true);
       document.removeEventListener("keydown", onKey, true);
+      if (this.closeContextMenu === close) this.closeContextMenu = null;
     };
+    this.closeContextMenu = close;
     const outside = (event: MouseEvent): void => {
       if (!menu.contains(event.target as Node)) close();
     };
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") close();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
     };
     const item = (label: string, keys: string, enabled: boolean, run: () => void): void => {
       const button = make("button", "row-menu-item term-menu-item") as HTMLButtonElement;
@@ -646,8 +667,12 @@ export class TerminalDeck {
     const pane = this.panes.get(sessionId);
     if (!pane) return;
     claimed.delete(pane.terminalId);
+    this.byTerminal.delete(pane.terminalId);
     pane.terminalId = terminalId;
+    pane.lastCols = 0;
+    pane.lastRows = 0;
     claimed.add(terminalId);
+    this.byTerminal.set(terminalId, { sessionId, pane });
     pane.dead = false;
     // Modes belong to the process that set them, and that process is gone.
     pane.themeNotify = false;
@@ -700,14 +725,14 @@ export class TerminalDeck {
     this.host.append(mount);
 
     const term = new Terminal({
+      allowProposedApi: true,
       cursorBlink: true,
       cursorStyle: "bar",
-      // ui-monospace is how a web view reaches SF Mono; it is not installed under a font name.
       fontFamily: 'ui-monospace, "SF Mono", Menlo, Monaco, monospace',
       fontSize: this.fontSize,
       lineHeight: 1.3,
-      scrollback: 10_000,
-      allowTransparency: true,
+      scrollback: 5_000,
+      allowTransparency: false,
       theme: termTheme(),
       // A full-screen TUI (claude, codex, vim) turns mouse reporting ON, and from then on a drag
       // is the app's event, not a selection — which is why selecting output "stopped working"
@@ -793,8 +818,11 @@ export class TerminalDeck {
       terminalId,
       dead: false,
       pendingCopy: false,
+      selecting: false,
       themeNotify: false,
       hovered: null,
+      lastCols: 0,
+      lastRows: 0,
     };
     // See THEME_NOTIFY_MODE. Returning false lets xterm run its own handling of the other modes.
     const trackThemeNotify = (on: boolean) => (params: (number | number[])[]): boolean => {
@@ -829,17 +857,13 @@ export class TerminalDeck {
      * 3. ⌘C, below, for when the selection came from the keyboard or a search.
      */
     term.onSelectionChange(() => {
-      pane.pendingCopy = term.hasSelection();
+      if (pane.selecting) pane.pendingCopy = term.hasSelection();
     });
-    /*
-     * A drag always selects. Claude, Codex and every other full-screen TUI turn mouse reporting
-     * on, and from then on xterm hands the drag to the app: nothing selects unless you know to
-     * hold ⌥. That is the copy that "never works". So the defaults swap while an app owns the
-     * mouse: a plain drag selects, and ⌥-click is how a click still reaches the app. xterm reads
-     * the modifier off the event, so the press is re-sent with the one it needs.
-     */
     let resending = false;
     mount.addEventListener("mousedown", (event) => {
+      if (event.button === 0 && !mount.querySelector(".term-find")?.contains(event.target as Node)) {
+        pane.selecting = true;
+      }
       if (resending || event.button !== 0 || event.shiftKey || event.metaKey || event.ctrlKey) return;
       if (term.modes.mouseTrackingMode === "none") return;
       const select = !event.altKey;
@@ -943,6 +967,7 @@ export class TerminalDeck {
       this.events.onInput?.(sessionId, data);
     });
     this.panes.set(sessionId, pane);
+    this.byTerminal.set(terminalId, { sessionId, pane });
     claimed.add(terminalId);
     if (restore?.screen) {
       // Raw, escapes and all, so the colours and the wrapping come back as they were. Modes the
@@ -1201,10 +1226,9 @@ export class TerminalDeck {
         document.removeEventListener("keydown", onKey, true);
         document.removeEventListener("mousedown", onOutside, true);
         veil.remove();
+        if (!value && !mount.hidden && mount.isConnected) pane.term.focus();
         resolve(value);
       };
-      // Escape is document-wide (cancel is always safe from anywhere); Enter is NOT — it stays on
-      // the card, or typing Enter into another live terminal would kill this one.
       const onKey = (event: KeyboardEvent): void => {
         if (event.key !== "Escape") return;
         event.preventDefault();
@@ -1215,9 +1239,9 @@ export class TerminalDeck {
         if (!veil.contains(event.target as Node)) settle(false);
       };
       veil.addEventListener("keydown", (event) => {
-        if (event.key === "Enter") {
+        if (event.key === "Tab") {
           event.preventDefault();
-          settle(true);
+          (document.activeElement === ok ? cancel : ok).focus();
         }
       });
       cancel.addEventListener("click", () => settle(false));
@@ -1367,7 +1391,17 @@ export class TerminalDeck {
       this.paintSearchCount(-1, 0);
       return;
     }
-    const options = { incremental: how === "incremental", caseSensitive: false };
+    const light = isLight();
+    const options = {
+      incremental: how === "incremental",
+      caseSensitive: false,
+      decorations: {
+        matchBackground: light ? "#d9c24c88" : "#eab30855",
+        matchOverviewRuler: light ? "#b48a10" : "#eab308",
+        activeMatchBackground: light ? "#f59e0bcc" : "#f59e0bbb",
+        activeMatchColorOverviewRuler: "#f59e0b",
+      },
+    };
     if (how === "prev") pane.search.findPrevious(query, options);
     else pane.search.findNext(query, options);
   }
@@ -1394,45 +1428,56 @@ export class TerminalDeck {
     pane.mount.hidden = false;
   }
 
-  /** Fit every on-screen pane to whatever cell now holds it and tell each live PTY its new size.
-   *  The wall shows many panes at once, so unlike fitVisible() this fits all of them. */
-  fitAdopted(): void {
-    for (const pane of this.panes.values()) {
-      if (pane.mount.hidden || pane.mount.clientWidth < 2) continue;
-      pane.fit.fit();
-      if (!pane.dead) {
-        void invoke("resize_terminal", {
-          terminalId: pane.terminalId,
-          cols: pane.term.cols,
-          rows: pane.term.rows,
-        });
-      }
+  private syncSize(pane: Pane, cols: number, rows: number): void {
+    if (pane.term.cols !== cols || pane.term.rows !== rows) {
+      pane.term.resize(cols, rows);
+    }
+    if (!pane.dead && (pane.lastCols !== pane.term.cols || pane.lastRows !== pane.term.rows)) {
+      pane.lastCols = pane.term.cols;
+      pane.lastRows = pane.term.rows;
+      void invoke("resize_terminal", {
+        terminalId: pane.terminalId,
+        cols: pane.term.cols,
+        rows: pane.term.rows,
+      });
     }
   }
 
-  /**
-   * Show one session's live screen in a host outside the deck — the Manager pane in Chat. A PTY
-   * belongs to exactly one deck, so a second view would mean a second xterm racing the first for
-   * size; lending moves the one mount instead, and the next show() or reclaim brings it home.
-   */
+  fitAdopted(): void {
+    const plan: Array<{ pane: Pane; cols: number; rows: number }> = [];
+    for (const pane of this.panes.values()) {
+      if (pane.mount.hidden || pane.mount.clientWidth < 2) continue;
+      const dims = pane.fit.proposeDimensions();
+      if (dims && dims.cols > 0 && dims.rows > 0) {
+        plan.push({ pane, cols: dims.cols, rows: dims.rows });
+      }
+    }
+    for (const { pane, cols, rows } of plan) {
+      this.syncSize(pane, cols, rows);
+    }
+  }
+
   lend(sessionId: string, cell: HTMLElement): void {
     this.unlend();
     const pane = this.panes.get(sessionId);
     if (!pane) return;
     cell.appendChild(pane.mount);
     pane.mount.hidden = false;
+    let lendFrame = 0;
     const fit = (): void => {
       if (pane.mount.parentElement !== cell || pane.mount.clientWidth < 2) return;
-      pane.fit.fit();
-      if (!pane.dead) {
-        void invoke("resize_terminal", {
-          terminalId: pane.terminalId,
-          cols: pane.term.cols,
-          rows: pane.term.rows,
-        });
+      const dims = pane.fit.proposeDimensions();
+      if (dims && dims.cols > 0 && dims.rows > 0) {
+        this.syncSize(pane, dims.cols, dims.rows);
       }
     };
-    const observer = new ResizeObserver(fit);
+    const observer = new ResizeObserver(() => {
+      if (lendFrame) return;
+      lendFrame = requestAnimationFrame(() => {
+        lendFrame = 0;
+        fit();
+      });
+    });
     observer.observe(cell);
     this.lent = { sessionId, observer };
     requestAnimationFrame(() => {
@@ -1492,6 +1537,7 @@ export class TerminalDeck {
     pane.term.dispose();
     pane.mount.remove();
     this.panes.delete(sessionId);
+    this.byTerminal.delete(pane.terminalId);
     claimed.delete(pane.terminalId);
     if (this.visible === sessionId) this.visible = null;
     if (this.focused === sessionId) this.focused = null;
@@ -1501,19 +1547,15 @@ export class TerminalDeck {
     if (this.overviewActive) return;
     if (!this.visible) return;
     const pane = this.panes.get(this.visible);
-    // A hidden or unlaid-out mount measures zero; fitting to zero is what thrashes xterm.
     if (!pane || pane.mount.hidden || pane.mount.clientWidth < 2) return;
-    pane.fit.fit();
-    if (!pane.dead) {
-      void invoke("resize_terminal", {
-        terminalId: pane.terminalId,
-        cols: pane.term.cols,
-        rows: pane.term.rows,
-      });
+    const dims = pane.fit.proposeDimensions();
+    if (dims && dims.cols > 0 && dims.rows > 0) {
+      this.syncSize(pane, dims.cols, dims.rows);
     }
   }
 
   dispose(): void {
+    if (this.fitVisibleFrame) cancelAnimationFrame(this.fitVisibleFrame);
     this.observer.disconnect();
     window.removeEventListener("panel-theme-change", this.onThemeChange);
     window.removeEventListener("mouseup", this.onMouseUp, true);
@@ -1524,5 +1566,6 @@ export class TerminalDeck {
       claimed.delete(pane.terminalId);
     }
     this.panes.clear();
+    this.byTerminal.clear();
   }
 }

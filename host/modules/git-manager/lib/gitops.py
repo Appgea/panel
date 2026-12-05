@@ -61,7 +61,7 @@ def _progress_set(repo, phase, note=""):
         os.makedirs(_STATE_DIR, exist_ok=True)
         data = _progress_read()
         data[os.path.realpath(repo)] = {"phase": phase, "note": note, "at": time.time()}
-        tmp = _PULL_PROGRESS + ".tmp"
+        tmp = f"{_PULL_PROGRESS}.{os.getpid()}.{time.time_ns()}.tmp"
         with open(tmp, "w") as fh:
             json.dump(data, fh)
         os.replace(tmp, _PULL_PROGRESS)
@@ -140,7 +140,12 @@ def _git_path(repo, name):
 
 
 def _operation_state(repo):
-    """The interrupted operation the human can sensibly continue or abort, if any."""
+    ok, out, _ = _git(repo, "rev-parse", "--git-dir")
+    if not ok or not out.strip():
+        return ""
+    git_dir = out.strip()
+    if not os.path.isabs(git_dir):
+        git_dir = os.path.join(repo, git_dir)
     markers = [
         ("rebase", ("rebase-merge", "rebase-apply")),
         ("merge", ("MERGE_HEAD",)),
@@ -148,7 +153,7 @@ def _operation_state(repo):
         ("revert", ("REVERT_HEAD",)),
     ]
     for kind, names in markers:
-        if any(os.path.exists(_git_path(repo, name)) for name in names):
+        if any(os.path.exists(os.path.join(git_dir, name)) for name in names):
             return kind
     return ""
 
@@ -217,21 +222,18 @@ def _tracked_projects():
         return []
 
 
-def pullable_repos(fetch=False):
-    """Every Panel-tracked project that is a git repo carrying at least one remote — the set a
-    bulk 'pull all' fans out over. Each carries branch/remote/behind so the UI can animate per
-    repo. Detached heads are skipped (nothing sensible to pull into). Read-only: never pulls.
-    fetch=True refreshes each repo's remote-tracking refs first so `behind` is LIVE — that's what
-    the dashboard opens with, so 'has something to pull' reflects the real remote, not a stale
-    last-fetched count. Fetch failures (auth/offline) are swallowed: the repo still lists with
-    whatever behind count it last knew."""
+def pullable_repos(fetch=False, repo=""):
     projects = []
     seen = set()
-    for project in _tracked_projects():
-        path = os.path.realpath(os.path.expanduser(project["path"]))
-        if path not in seen:
-            seen.add(path)
-            projects.append((project, path))
+    if repo:
+        path = os.path.realpath(os.path.expanduser(repo))
+        projects.append(({"path": path, "name": os.path.basename(path.rstrip("/"))}, path))
+    else:
+        for project in _tracked_projects():
+            path = os.path.realpath(os.path.expanduser(project["path"]))
+            if path not in seen:
+                seen.add(path)
+                projects.append((project, path))
 
     def inspect(item):
         p, path = item

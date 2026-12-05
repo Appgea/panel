@@ -152,6 +152,8 @@ export function mountFindInProject(options: FindInProjectOptions): FindInProject
     const frag = document.createDocumentFragment();
     let group = "";
 
+    const fileCounts = new Map<string, number>();
+    for (const hit of hits) fileCounts.set(hit.path, (fileCounts.get(hit.path) ?? 0) + 1);
     hits.forEach((hit, position) => {
       if (hit.path !== group) {
         group = hit.path;
@@ -174,7 +176,7 @@ export function mountFindInProject(options: FindInProjectOptions): FindInProject
 
         const count = document.createElement("small");
         count.className = "fip-file-count";
-        count.textContent = String(hits.filter((other) => other.path === hit.path).length);
+        count.textContent = String(fileCounts.get(hit.path) ?? 0);
 
         header.append(glyph, name, dir, count);
         frag.append(header);
@@ -206,8 +208,7 @@ export function mountFindInProject(options: FindInProjectOptions): FindInProject
 
       row.append(number, text);
       row.addEventListener("click", () => {
-        index = position;
-        render();
+        select(position);
         choose();
       });
       frag.append(row);
@@ -218,11 +219,18 @@ export function mountFindInProject(options: FindInProjectOptions): FindInProject
 
   function select(next: number): void {
     if (!hits.length) return;
+    const prev = list.querySelector<HTMLElement>(`.fip-hit[data-position="${index}"]`);
+    if (prev) {
+      prev.classList.remove("is-selected");
+      prev.setAttribute("aria-selected", "false");
+    }
     index = Math.max(0, Math.min(hits.length - 1, next));
-    render();
-    list
-      .querySelector<HTMLElement>(`.fip-hit[data-position="${index}"]`)
-      ?.scrollIntoView({ block: "nearest" });
+    const cur = list.querySelector<HTMLElement>(`.fip-hit[data-position="${index}"]`);
+    if (cur) {
+      cur.classList.add("is-selected");
+      cur.setAttribute("aria-selected", "true");
+      cur.scrollIntoView({ block: "nearest" });
+    }
   }
 
   function choose(): void {

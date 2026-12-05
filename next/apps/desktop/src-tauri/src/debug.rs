@@ -305,7 +305,20 @@ impl DebugManager {
                 .unwrap_or_default();
             match launch_native_ios(root, &udid, &mut profile.configuration) {
                 Ok(log) => Some(log),
-                Err(error) => {
+                Err((error, log)) => {
+                    if !log.is_empty() {
+                        let _ = app.emit(
+                            EVENT,
+                            json!({
+                                "project": project,
+                                "message": {
+                                    "type": "event",
+                                    "event": "output",
+                                    "body": { "category": "stderr", "output": log },
+                                },
+                            }),
+                        );
+                    }
                     cleanup_resource(resource.as_ref());
                     return Err(error);
                 }
@@ -634,15 +647,20 @@ fn expand_string(value: &str, root: &Path) -> String {
 /// Xcode ships the adapter; nothing to install. Absent only on a machine with no Xcode, and
 /// there is no iOS app to debug there either.
 fn lldb_dap() -> Option<String> {
-    let output = crate::platform::command("xcrun").args(["-f", "lldb-dap"]).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if path.is_empty() || !Path::new(&path).is_file() {
-        return None;
-    }
-    Some(path)
+    static CACHED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let output = crate::platform::command("xcrun").args(["-f", "lldb-dap"]).output().ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if path.is_empty() || !Path::new(&path).is_file() {
+                return None;
+            }
+            Some(path)
+        })
+        .clone()
 }
 
 /*
@@ -695,40 +713,39 @@ fn launch_native_ios(
     root: &Path,
     udid: &str,
     configuration: &mut Value,
-) -> Result<String, String> {
-    let (dir, xcodegen) = sim::native_spec(root).ok_or("this is not a native Xcode project")?;
+) -> Result<String, (String, String)> {
+    let (dir, xcodegen) = sim::native_spec(root)
+        .ok_or_else(|| ("this is not a native Xcode project".to_string(), String::new()))?;
     let script = sim::native_debug_script(udid, xcodegen);
     let shell = sim::posix_shell();
     let output = crate::platform::command(shell)
         .args(["-lc", &script])
         .current_dir(&dir)
         .output()
-        .map_err(|error| format!("could not build the iOS app: {error}"))?;
+        .map_err(|error| (format!("could not build the iOS app: {error}"), String::new()))?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let combined = format!("{stdout}{stderr}");
     if !output.status.success() {
-        // The last few lines are where xcodebuild puts the actual reason; the rest is a wall.
         let tail: Vec<&str> = stderr.lines().rev().take(12).collect();
         let reason: String = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
-        return Err(if reason.trim().is_empty() {
+        let msg = if reason.trim().is_empty() {
             "the iOS build failed — open the Debug console for the full log".to_string()
         } else {
             reason
-        });
+        };
+        return Err((msg, combined));
     }
     let pid = stdout
         .lines()
         .find_map(|line| line.strip_prefix("PANEL_DEBUG_PID="))
         .and_then(|value| value.trim().parse::<i64>().ok())
-        .ok_or("the simulator did not report a process to attach to")?;
+        .ok_or_else(|| ("the simulator did not report a process to attach to".to_string(), combined.clone()))?;
     if let Value::Object(map) = configuration {
         map.insert("pid".to_string(), json!(pid));
-        // The app is already stopped before `main` — that is what `--wait-for-debugger` bought.
-        // Asking lldb to stop AGAIN at entry would strand it there with no useful frame, so the
-        // adapter resumes on configurationDone and the first real stop is a breakpoint of yours.
         map.insert("stopOnEntry".to_string(), json!(false));
     }
-    Ok(format!("{stdout}{stderr}"))
+    Ok(combined)
 }
 
 fn prepare_target(

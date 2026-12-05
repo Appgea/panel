@@ -125,8 +125,24 @@ impl Unit {
 }
 
 fn ability_of(home: &Path, run: &str) -> Option<String> {
-    let raw = fs::read(home.join(".appgeapanel/state/scout/runs.json")).ok()?;
-    let log: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    use std::path::PathBuf;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::SystemTime;
+    type RunsCache = (PathBuf, u64, Option<SystemTime>, serde_json::Value);
+    static CACHE: OnceLock<Mutex<Option<RunsCache>>> = OnceLock::new();
+    let path = home.join(".appgeapanel/state/scout/runs.json");
+    let meta = fs::metadata(&path).ok()?;
+    let len = meta.len();
+    let mtime = meta.modified().ok();
+    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+    let stale = !matches!(guard.as_ref(), Some((p, l, m, _)) if *p == path && *l == len && *m == mtime);
+    if stale {
+        let raw = fs::read(&path).ok()?;
+        let parsed: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+        *guard = Some((path, len, mtime, parsed));
+    }
+    let log = &guard.as_ref()?.3;
     log[run]["ability"].as_str().filter(|a| *a != "own" && a.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')).map(str::to_string)
 }
 

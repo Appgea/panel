@@ -4,7 +4,6 @@ import { icon, type IconName } from "../icons";
 import { projectIconUrl } from "../project-assets";
 import { ENGINES, type SessionKind } from "./agent-kinds";
 import type { ProjectRunView } from "./runner";
-import { openGitSweep } from "./git-sync";
 import { nextMove, plural, type Tone as MoveTone } from "./next-move";
 import "./dashboard.css";
 
@@ -297,9 +296,11 @@ export function mountDashboard(
     if (!button) return;
     if (button.dataset.sweep === "agent") return void handToAgent();
     const mode = button.dataset.sweep;
-    void openGitSweep(mode === "push" || mode === "sync" ? mode : "pull", {
-      fixWithAgent: events.runWithAgent,
-    });
+    void import("./git-sync").then(({ openGitSweep }) =>
+      openGitSweep(mode === "push" || mode === "sync" ? mode : "pull", {
+        fixWithAgent: events.runWithAgent,
+      }),
+    );
   });
 
   async function handToAgent(): Promise<void> {
@@ -565,31 +566,43 @@ export function mountDashboard(
       }
 
 
+      if (shown !== project.id) {
+        release.body.replaceChildren();
+        revenuecat.body.replaceChildren();
+        analytics.body.replaceChildren();
+        standards.body.replaceChildren();
+      }
+
       if (shown !== project.id && project.exists && enabledModules.has("release")) {
-        void import("./release").then(({ paintRelease }) =>
-          paintRelease(project.path, release.body),
-        );
+        const targetId = project.id;
+        void import("./release").then(({ paintRelease }) => {
+          if (currentProject?.id === targetId) return paintRelease(project.path, release.body);
+        });
       }
 
       if (shown !== project.id && project.exists && enabledModules.has("revenuecat")) {
-        void import("./revenuecat").then(({ paintRevenueCatCard }) =>
-          paintRevenueCatCard(project.path, revenuecat.body),
-        );
+        const targetId = project.id;
+        void import("./revenuecat").then(({ paintRevenueCatCard }) => {
+          if (currentProject?.id === targetId) return paintRevenueCatCard(project.path, revenuecat.body);
+        });
       }
 
       if (shown !== project.id && project.exists && events.installed("analytics")) {
-        void import("./analytics").then(({ paintAnalyticsCard }) =>
-          paintAnalyticsCard(project.path, analytics.body),
-        );
+        const targetId = project.id;
+        void import("./analytics").then(({ paintAnalyticsCard }) => {
+          if (currentProject?.id === targetId) return paintAnalyticsCard(project.path, analytics.body);
+        });
       }
 
-
       if (shown !== project.id && project.exists && events.installed("standards")) {
-        void import("./standards").then(({ paintStandardsCard }) =>
-          paintStandardsCard(project.path, standards.body, (prompt) => {
-            void events.runWithAgent(prompt);
-          }),
-        );
+        const targetId = project.id;
+        void import("./standards").then(({ paintStandardsCard }) => {
+          if (currentProject?.id === targetId) {
+            return paintStandardsCard(project.path, standards.body, (prompt) => {
+              void events.runWithAgent(prompt);
+            });
+          }
+        });
       }
 
 
