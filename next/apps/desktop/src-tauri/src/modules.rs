@@ -473,8 +473,8 @@ fn serve_asset(assets: &Path, name: &str) -> Response {
 fn module_command(manifest: &Manifest, method: &str, path: &str) -> Command {
     let mut command = crate::platform::command(interpreter(&manifest.exec));
     if manifest.exec.extension().and_then(|e| e.to_str()) == Some("py") {
-        // Imports must not add bytecode caches to the signed resource tree.
-        command.arg("-B").arg(&manifest.exec);
+        let pycache = crate::paths::user_root().join("cache").join("pycache");
+        command.env("PYTHONPYCACHEPREFIX", pycache).arg(&manifest.exec);
     }
     command
         .arg(method)
@@ -510,11 +510,6 @@ pub fn call(manifest: &Manifest, method: &str, path: &str, body: Vec<u8>) -> Res
     let Ok(mut child) = command.spawn() else {
         return Response::text(500, format!("could not start module {}", manifest.name));
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(&body);
-    }
-    // Drain both pipes while the process runs. Waiting first can deadlock once a rich module
-    // response fills the OS pipe buffer.
     let mut stdout = child.stdout.take().expect("piped module stdout");
     let mut stderr = child.stderr.take().expect("piped module stderr");
     let stdout_reader = std::thread::spawn(move || {
@@ -527,17 +522,22 @@ pub fn call(manifest: &Manifest, method: &str, path: &str, body: Vec<u8>) -> Res
         let _ = stderr.read_to_end(&mut bytes);
         bytes
     });
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(&body);
+    }
     let timeout = std::env::var("PANEL_MODULE_TIMEOUT_SECONDS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|seconds| *seconds > 0)
         .unwrap_or(60);
     let deadline = Instant::now() + Duration::from_secs(timeout);
+    let mut sleep_ms = 2_u64;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(Duration::from_millis(sleep_ms));
+                sleep_ms = (sleep_ms * 2).min(20);
             }
             Ok(None) => {
                 let _ = child.kill();
