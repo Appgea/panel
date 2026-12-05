@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { src } from "./load.mjs";
 
-const { said, mission, marks } = await src("features/fleet_words.ts");
+const { said, mission, marks, briefSaid, lastStep, runHeadline } = await src("features/fleet_words.ts");
 
 test("a card keeps an agent's bold, italic and code, and leaves snake_case and lone stars alone", () => {
   assert.deepEqual(marks("Fixed **two** crashes in `feed.dart`, *finally*."), [
@@ -65,4 +65,13 @@ test("a card names the app once: apart from the title, and only when the unit ha
   assert.deepEqual(mission({ issues: [{ number: 1, title: "Tavla iOS: crash on 5 users" }], app: "tavla" }), { title: "iOS: crash on 5 users", number: 1, more: 0, app: "Tavla" });
   assert.equal(mission({ issues: [{ number: 2, title: "Splash: Pisti deals one card" }], app: "" }).title, "Splash: Pisti deals one card");
   assert.deepEqual(mission({ issues: [], scout: "ui-guidelines@Memor", app: "" }), { title: "UI guidelines scout", number: null, more: 0, app: "Memor" });
+});
+
+test("briefSaid prefers structured said text and lastStep/runHeadline summarize history", () => {
+  assert.equal(briefSaid({ said: "Closing #7309 now.", screen: "⏺ Older screen words." }), "Closing #7309 now.");
+  assert.equal(briefSaid({ said: "", screen: "⏺ Falling back to screen." }), "Falling back to screen.");
+  assert.equal(lastStep({ history: [{ at: "12:00", kind: "act", text: "Claimed #7" }, { at: "12:04", kind: "test", text: "Ran tests" }] })?.text, "Ran tests");
+  assert.equal(lastStep({ history: [] }), null);
+  assert.equal(runHeadline({ closed: [7309, 7352], result: "build 7309, said bye" }), "Closed #7309 #7352");
+  assert.equal(runHeadline({ closed: [], result: "scout duty@ops, said bye" }), "scout duty@ops");
 });

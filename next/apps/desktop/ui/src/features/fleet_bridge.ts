@@ -1,5 +1,5 @@
-import type { FleetUnit, FleetView } from "./fleet";
-import { className, duration, marks, mission, said, tidy } from "./fleet_words";
+import type { FleetHistoryItem, FleetRun, FleetUnit, FleetView } from "./fleet";
+import { briefSaid, className, duration, lastStep, marks, mission, runHeadline, tidy } from "./fleet_words";
 import { insignia } from "./game_art";
 import type { BoardIssue } from "./live_cards";
 import { appName } from "./live_text";
@@ -336,36 +336,132 @@ export function mountBridge(root: HTMLElement, events: BridgeEvents): BridgeHand
         : [h("p", "br-none", d.changes === null ? "Changes are not read yet." : "No change to the fleet today.")]),
     );
     const units = [...(d.view.units ?? [])].sort((a, b) => b.flags.length - a.flags.length || b.minutes - a.minutes);
+    const recent = (d.view.today ?? []).slice(0, 6);
     hangar.count.hidden = units.length === 0;
     hangar.count.textContent = String(units.length);
-    hangar.list.replaceChildren(
-      ...(units.length
-        ? units.map((u) => {
-            const m = mission(u);
-            const tile = h("button", `br-tile ${kindCls(u.kind)}${u.id === picked ? " is-lit" : ""}${u.flags.length ? " is-flagged" : ""}`);
-            tile.type = "button";
-            tile.dataset.unit = u.id;
-            const top = h("div", "br-tile-top");
-            top.append(h("span", "br-dot"), h("b", "", unitName(u)), h("span", "", m.app || u.role || ""));
-            const share = u.budget > 0 ? Math.min(100, (u.minutes / u.budget) * 100) : 0;
-            const meter = h("i", share > 85 ? "is-late" : "");
-            meter.style.setProperty("--v", `${share.toFixed(0)}%`);
-            tile.append(top, h("div", "br-tile-m", plain(m.title)), meter);
-            tile.title = `${m.title}\n${duration(u.minutes)}${u.budget ? ` of ${duration(u.budget)}` : ""}`;
-            return tile;
-          })
-        : [h("p", "br-none", "No unit is out.")]),
-    );
+    const activeNodes: HTMLElement[] = units.length
+      ? units.map((u) => {
+          const m = mission(u);
+          const words = briefSaid(u);
+          const step = lastStep(u);
+          const tile = h("button", `br-tile ${kindCls(u.kind)}${u.id === picked ? " is-lit" : ""}${u.flags.length ? " is-flagged" : ""}`);
+          tile.type = "button";
+          tile.dataset.unit = u.id;
+          const top = h("div", "br-tile-top");
+          top.append(h("span", "br-dot"), h("b", "", unitName(u)), h("span", "", m.app || u.role || ""));
+          const mid = h("div", "br-tile-m", plain(m.title));
+          const parts: HTMLElement[] = [top, mid];
+          if (words) parts.push(h("div", "br-tile-said", words));
+          if (step) {
+            const did = h("div", "br-tile-did");
+            const sdot = h("span", `br-sdot is-${step.kind}`);
+            const stxt = h("span", "br-tile-did-text", step.text);
+            did.append(sdot, stxt);
+            if ((u.history?.length ?? 0) > 1) did.append(h("small", "", `${u.history!.length}`));
+            parts.push(did);
+          }
+          const share = u.budget > 0 ? Math.min(100, (u.minutes / u.budget) * 100) : 0;
+          const meter = h("i", share > 85 ? "is-late" : "");
+          meter.style.setProperty("--v", `${share.toFixed(0)}%`);
+          parts.push(meter);
+          tile.append(...parts);
+          tile.title = [m.title, words ? `Says: ${words}` : "", step ? `Did: ${step.text}` : "", `${duration(u.minutes)}${u.budget ? ` of ${duration(u.budget)}` : ""}`].filter(Boolean).join("\n");
+          return tile;
+        })
+      : [h("p", "br-none", "No unit is out.")];
+    const recentNodes: HTMLElement[] = recent.length
+      ? [
+          h("div", "br-subhead", `Recent today · ${(d.view.today ?? []).length}`),
+          h("div", "br-runs", ""),
+        ]
+      : [];
+    if (recent.length) {
+      const runsEl = recentNodes[1];
+      runsEl.append(
+        ...recent.map((r: FleetRun) => {
+          const runKey = `run:${r.unit}@${r.time}`;
+          const btn = h("button", `br-run ${kindCls(r.kind)}${picked === runKey ? " is-lit" : ""}`);
+          btn.type = "button";
+          btn.dataset.unit = runKey;
+          const top = h("div", "br-run-top");
+          top.append(
+            h("span", "br-dot"),
+            h("b", "", unitName({ kind: r.kind, id: r.unit })),
+            h("span", "br-run-head", runHeadline(r)),
+            h("time", "", `${r.time.slice(0, 5)} · ${duration(r.minutes)}`),
+          );
+          btn.append(top);
+          const preview = r.said?.trim() || r.history?.[r.history.length - 1]?.text || "";
+          if (preview) btn.append(h("div", "br-run-sub", preview));
+          return btn;
+        }),
+      );
+    }
+    hangar.list.replaceChildren(...activeNodes, ...recentNodes);
+  }
+
+  function historyBlock(items: FleetHistoryItem[] | undefined, emptyText: string): HTMLElement {
+    const wrap = h("section", "br-d-box");
+    const head = h("div", "br-d-label");
+    head.append(h("span", "", "What it did"), h("small", "", items?.length ? `${items.length}` : ""));
+    wrap.append(head);
+    if (!items?.length) {
+      wrap.append(h("p", "br-none", emptyText));
+      return wrap;
+    }
+    const list = h("ul", "br-d-hist");
+    for (const item of items) {
+      const li = h("li", `is-${item.kind}`);
+      li.append(h("time", "", item.at), h("span", `br-sdot is-${item.kind}`), h("span", "", item.text));
+      list.append(li);
+    }
+    wrap.append(list);
+    return wrap;
+  }
+
+  function saidBlock(words: string | null): HTMLElement | null {
+    if (!words) return null;
+    const box = h("section", "br-d-said-card");
+    box.append(h("div", "br-d-label", "What it says"));
+    const p = h("p", "br-d-said");
+    p.append(...marks(words).map((m) => (m.mark ? h(m.mark, "", m.text) : document.createTextNode(m.text))));
+    box.append(p);
+    return box;
   }
 
   function paintDrawer(d: BridgeData): void {
     drawer.hidden = !picked;
     if (!picked) return;
-    const u = (d.view.units ?? []).find((x) => x.id === picked);
     const close = h("button", "br-close", "×");
     close.type = "button";
     close.setAttribute("aria-label", "Close");
     close.addEventListener("click", () => pick(null));
+    if (picked.startsWith("run:")) {
+      const run = (d.view.today ?? []).find((r) => `run:${r.unit}@${r.time}` === picked);
+      if (!run) {
+        drawer.replaceChildren(close, h("p", "br-none", "Run record is no longer listed."));
+        return;
+      }
+      const head = h("div", `br-d-head ${kindCls(run.kind)}`);
+      head.append(h("span", "br-dot"), h("b", "", unitName({ kind: run.kind, id: run.unit })), h("span", "", [run.app && run.app !== "-" ? appName(run.app) : "", `finished ${run.time.slice(0, 5)}`].filter(Boolean).join(" · ")));
+      const title = h("p", "br-d-title");
+      if (run.closed.length && events.openIssue) {
+        for (const n of run.closed) {
+          const link = h("button", "br-issue", `#${n} `);
+          link.type = "button";
+          link.addEventListener("click", () => events.openIssue!(n));
+          title.append(link);
+        }
+        title.append(document.createTextNode(run.result));
+      } else title.textContent = runHeadline(run);
+      const saidCard = saidBlock(run.said?.trim() || null);
+      const hist = historyBlock(run.history, "No detailed trace saved for this finished run.");
+      const meta = h("div", "br-d-meter", "");
+      meta.append(h("span", "", `${duration(run.minutes)} · ${run.tokens} tokens`));
+      drawer.replaceChildren(close, head, title, ...(saidCard ? [saidCard] : []), hist, meta);
+      return;
+    }
+    const u = (d.view.units ?? []).find((x) => x.id === picked);
     if (!u) {
       drawer.replaceChildren(close, h("p", "br-none", "This unit has ended."));
       return;
@@ -381,7 +477,9 @@ export function mountBridge(root: HTMLElement, events: BridgeEvents): BridgeHand
       link.addEventListener("click", () => events.openIssue!(n));
       title.append(link, document.createTextNode(` ${plain(m.title)}`));
     } else title.textContent = m.title;
-    const words = said(u.screen);
+    const words = briefSaid(u);
+    const saidCard = saidBlock(words);
+    const hist = historyBlock(u.history, "Starting up…");
     const share = u.budget > 0 ? Math.min(100, (u.minutes / u.budget) * 100) : 0;
     const meter = h("div", "br-d-meter");
     const fill = h("i", share > 85 ? "is-late" : "");
@@ -393,9 +491,7 @@ export function mountBridge(root: HTMLElement, events: BridgeEvents): BridgeHand
     const keep = old?.scrollTop ?? 0;
     const pre = h("pre", "br-d-term", tidy(u.screen) || "Nothing on its terminal yet.");
     pre.tabIndex = 0;
-    const saidEl = words ? [h("p", "br-d-said")] : [];
-    if (words) saidEl[0].append(...marks(words).map((m) => (m.mark ? h(m.mark, "", m.text) : document.createTextNode(m.text))));
-    drawer.replaceChildren(close, head, title, ...flags, ...saidEl, meter, pre);
+    drawer.replaceChildren(close, head, title, ...flags, ...(saidCard ? [saidCard] : []), hist, meter, pre);
     pre.scrollTop = atEnd ? pre.scrollHeight : keep;
   }
 
@@ -437,7 +533,12 @@ export function mountBridge(root: HTMLElement, events: BridgeEvents): BridgeHand
       tip.hidden = true;
       return;
     }
-    tip.replaceChildren(h("b", "", unitName(u)), document.createTextNode(plain(mission(u).title)));
+    const words = briefSaid(u);
+    const step = lastStep(u);
+    const tipNodes: (HTMLElement | Text)[] = [h("b", "", unitName(u)), document.createTextNode(plain(mission(u).title))];
+    if (words) tipNodes.push(h("div", "br-tip-said", words));
+    if (step) tipNodes.push(h("div", "br-tip-did", `${step.at} · ${step.text}`));
+    tip.replaceChildren(...tipNodes);
     const r = space.getBoundingClientRect();
     tip.style.left = `${Math.max(8, Math.min(e.clientX - r.left + 14, r.width - 240))}px`;
     tip.style.top = `${e.clientY - r.top + 14}px`;

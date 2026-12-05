@@ -8,6 +8,11 @@ import type { LiveAgent } from "./live_types";
 import type { DesignEvents, DesignHandle } from "./fleet_design";
 import "./fleet.css";
 
+export type FleetHistoryItem = {
+  at: string;
+  kind: "act" | "edit" | "test" | "fail" | "say";
+  text: string;
+};
 export type FleetUnit = {
   id: string;
   kind: string;
@@ -20,6 +25,8 @@ export type FleetUnit = {
   tokens: string;
   quiet: number;
   flags: string[];
+  said?: string;
+  history?: FleetHistoryItem[];
   screen: string;
 };
 export type FleetRun = {
@@ -31,6 +38,8 @@ export type FleetRun = {
   minutes: number;
   tokens: string;
   result: string;
+  said?: string;
+  history?: FleetHistoryItem[];
 };
 export type FleetView = {
   supervisor?: boolean;

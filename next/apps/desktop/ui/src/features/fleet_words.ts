@@ -126,3 +126,22 @@ export function duration(min: number): string {
   const h = Math.floor(min / 60);
   return min % 60 ? `${h} h ${min % 60} min` : `${h} h`;
 }
+
+/** Prefer the structured transcript sentence, falling back to what is visible on screen. */
+export function briefSaid(u: { said?: string; screen?: string }): string | null {
+  const s = u.said?.trim();
+  if (s) return s;
+  return u.screen ? said(u.screen) : null;
+}
+
+/** Most recent brief action milestone for a unit, if any. */
+export function lastStep<T extends { text: string }>(u: { history?: T[] }): T | null {
+  const list = u.history;
+  return list && list.length ? list[list.length - 1] : null;
+}
+
+/** Human summary of a finished run from today's ledger. */
+export function runHeadline(r: { closed: number[]; result: string }): string {
+  if (r.closed.length) return `Closed ${r.closed.map((n) => `#${n}`).join(" ")}`;
+  return r.result.replace(/,\s*said bye$/, "").trim() || "Ended";
+}
