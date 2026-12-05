@@ -150,6 +150,7 @@ export function mountFleet(screen: HTMLElement, events: FleetEvents): FleetHandl
     window.clearInterval(timer);
     if (!visible) return;
     if (m === "live") {
+      design?.close();
       void read();
       timer = window.setInterval(() => void read(), EVERY);
       return;
@@ -251,6 +252,7 @@ export function mountFleet(screen: HTMLElement, events: FleetEvents): FleetHandl
       visible = false;
       screen.hidden = true;
       window.clearInterval(timer);
+      design?.close();
     },
     dispose() {
       window.clearInterval(timer);

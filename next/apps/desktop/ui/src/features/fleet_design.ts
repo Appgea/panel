@@ -80,7 +80,7 @@ export type DesignEvents = {
   trust(): Promise<TrustData>;
   openFile?(path: string, line?: number): void;
 };
-export type DesignHandle = { open(): void; dispose(): void };
+export type DesignHandle = { open(): void; close(): void; dispose(): void };
 
 type Page = { type: "home" } | { type: "bot" | "routine" | "ability" | "kind"; id: string } | { type: "classes" };
 
@@ -676,6 +676,9 @@ export function mountDesign(root: HTMLElement, events: DesignEvents): DesignHand
     open() {
       void load();
       void loadTrust();
+    },
+    close() {
+      window.clearTimeout(trustTimer);
     },
     dispose() {
       window.clearTimeout(trustTimer);
