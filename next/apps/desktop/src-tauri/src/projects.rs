@@ -233,7 +233,31 @@ fn read_config(file: &Path) -> Result<Value, String> {
 
 fn write_config(file: &Path, config: &Value) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?;
-    std::fs::write(file, bytes).map_err(|error| error.to_string())
+    let temp = file.with_extension(format!("json.save-{}", uuid::Uuid::new_v4()));
+    std::fs::write(&temp, &bytes).map_err(|error| error.to_string())?;
+    std::fs::rename(&temp, file).map_err(|error| {
+        let _ = std::fs::remove_file(&temp);
+        error.to_string()
+    })
+}
+
+fn backup_good_config(raw: &str, projects: &[Project]) {
+    if projects.len() < 3 || projects.iter().any(|p| p.path.starts_with("/tmp") || p.path.starts_with("/private/tmp")) {
+        return;
+    }
+    let dir = crate::paths::user_root().join("state").join("backups");
+    let target = dir.join("config.json.last-good");
+    if std::fs::read_to_string(&target).ok().as_deref() == Some(raw) {
+        return;
+    }
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let temp = dir.join(format!("config.json.last-good.{}", std::process::id()));
+        if std::fs::write(&temp, raw).is_ok() {
+            if std::fs::rename(&temp, &target).is_err() {
+                let _ = std::fs::remove_file(&temp);
+            }
+        }
+    }
 }
 
 fn group_from(entry: &Value) -> Option<Group> {
@@ -649,10 +673,12 @@ pub fn load() -> Vec<Project> {
     let Ok(config) = serde_json::from_str::<Value>(&raw) else {
         return Vec::new();
     };
-    config["projects"]
+    let projects: Vec<Project> = config["projects"]
         .as_array()
         .map(|list| list.iter().filter_map(project_from).collect())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    backup_good_config(&raw, &projects);
+    projects
 }
 
 /// The folder the portfolio lives in, for a terminal that belongs to no one project.
