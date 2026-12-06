@@ -6,6 +6,7 @@ import type { BoardIssue } from "./live_cards";
 import { hoursBack, newGame, update } from "./live_game";
 import type { LiveAgent } from "./live_types";
 import type { DesignEvents, DesignHandle } from "./fleet_design";
+import type { StudioEvents, StudioHandle } from "./fleet_studio";
 import "./fleet.css";
 
 export type FleetHistoryItem = {
@@ -61,6 +62,7 @@ export type FleetEvents = {
   newCommander?(): Promise<boolean>;
   openIssue?(number: number): void;
   design?: DesignEvents;
+  studio?: StudioEvents;
 };
 export type FleetHandle = { open(): void; clear(): void; dispose(): void };
 export type { FleetChange };
@@ -97,21 +99,27 @@ export function mountFleet(screen: HTMLElement, events: FleetEvents): FleetHandl
   const heading = h("div", "fl-heading");
   heading.append(h("h1", "", "AI fleet"), state, slots);
   const header = h("header", "fl-header");
-  let mode: "live" | "design" = "live";
+  let mode: "live" | "design" | "studio" = "live";
   let design: DesignHandle | null = null;
+  let studio: StudioHandle | null = null;
   const designRoot = h("div");
   designRoot.hidden = true;
+  const studioRoot = h("div");
+  studioRoot.hidden = true;
   const modes = h("div", "fl-modes");
   modes.setAttribute("role", "tablist");
-  const modeButtons = (["live", "design"] as const).map((m) => {
-    const b = h("button", "fl-mode", m === "live" ? "Live" : "Fleet Design");
+  const modeList = (["live", ...(events.design ? (["design"] as const) : []), ...(events.studio ? (["studio"] as const) : [])] as const);
+  const modeLabel = (m: "live" | "design" | "studio"): string =>
+    m === "live" ? "Live" : m === "design" ? "Fleet Design" : "Speed & Studio";
+  const modeButtons = modeList.map((m) => {
+    const b = h("button", "fl-mode", modeLabel(m));
     b.type = "button";
     b.setAttribute("role", "tab");
     b.addEventListener("click", () => setMode(m));
     return [m, b] as const;
   });
   modes.append(...modeButtons.map(([, b]) => b));
-  modes.hidden = !events.design;
+  modes.hidden = modeList.length < 2;
   heading.append(modes);
   header.append(heading, stamp);
   const error = h("p", "fl-error");
@@ -125,7 +133,7 @@ export function mountFleet(screen: HTMLElement, events: FleetEvents): FleetHandl
     newCommander: events.newCommander,
     openIssue: events.openIssue,
   });
-  screen.replaceChildren(header, error, body, designRoot);
+  screen.replaceChildren(header, error, body, designRoot, studioRoot);
 
   function paintMode(): void {
     for (const [m, b] of modeButtons) {
@@ -134,18 +142,20 @@ export function mountFleet(screen: HTMLElement, events: FleetEvents): FleetHandl
     }
     body.hidden = mode !== "live";
     designRoot.hidden = mode !== "design";
+    studioRoot.hidden = mode !== "studio";
     stamp.hidden = state.hidden = slots.hidden = mode !== "live";
     if (mode === "live" && last) paint(last);
   }
 
   let designLoading: Promise<void> | null = null;
+  let studioLoading: Promise<void> | null = null;
   let slowBusy = false;
   document.addEventListener("visibilitychange", () => {
     if (visible && mode === "live" && !document.hidden) void read();
   });
 
-  function setMode(m: "live" | "design"): void {
-    if (m === mode && (m === "live" || design)) return;
+  function setMode(m: "live" | "design" | "studio"): void {
+    if (m === mode && (m === "live" || (m === "design" && design) || (m === "studio" && studio))) return;
     mode = m;
     try {
       localStorage.setItem("panel.fleet.mode", m);
@@ -157,12 +167,33 @@ export function mountFleet(screen: HTMLElement, events: FleetEvents): FleetHandl
     if (!visible) return;
     if (m === "live") {
       design?.close();
+      studio?.close();
       void read();
       timer = window.setInterval(() => {
         if (!document.hidden) void read();
       }, EVERY);
       return;
     }
+    if (m === "studio") {
+      design?.close();
+      if (studio) return studio.open();
+      if (studioLoading) return;
+      studioRoot.textContent = "Opening Speed & Studio…";
+      studioLoading = import("./fleet_studio")
+        .then(({ mountStudio }) => {
+          if (!events.studio || studio) return;
+          studio = mountStudio(studioRoot, events.studio);
+          if (mode === "studio" && visible) studio.open();
+        })
+        .catch((reason: unknown) => {
+          studioRoot.textContent = `Speed & Studio could not open: ${errorText(reason, "it did not load")}`;
+        })
+        .finally(() => {
+          studioLoading = null;
+        });
+      return;
+    }
+    studio?.close();
     if (design) return design.open();
     if (designLoading) return;
     designRoot.textContent = "Opening Fleet Design…";
@@ -261,6 +292,7 @@ export function mountFleet(screen: HTMLElement, events: FleetEvents): FleetHandl
       }
       mode = "live";
       if (saved === "design" && events.design) return setMode("design");
+      if (saved === "studio" && events.studio) return setMode("studio");
       paintMode();
       void read();
       window.clearInterval(timer);
@@ -273,10 +305,12 @@ export function mountFleet(screen: HTMLElement, events: FleetEvents): FleetHandl
       screen.hidden = true;
       window.clearInterval(timer);
       design?.close();
+      studio?.close();
     },
     dispose() {
       window.clearInterval(timer);
       design?.dispose();
+      studio?.dispose();
       bridge.dispose();
       screen.replaceChildren();
     },

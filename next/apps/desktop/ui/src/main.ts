@@ -44,7 +44,8 @@ import { mountForYou, type ForYouHandle } from "./features/foryou";
 import type { BoardFeed } from "./features/live_cards";
 import { fetchHistory, mountHistory, sinceSeen, type HistoryHandle, type HistorySession } from "./features/history";
 import type { InboxPost } from "./features/inbox_feed";
-import { moduleGet } from "./features/modules";
+import { moduleGet, modulePost } from "./features/modules";
+import type { FormDraftResult, PreflightResult, StudioData } from "./features/fleet_studio";
 import type { DesignData, TrustData } from "./features/fleet_design";
 import { mountQuickOpen } from "./features/editor/quick_open";
 import { mountTerminals, type TerminalsHandle } from "./features/terminals";
@@ -1166,6 +1167,12 @@ function showFleet(): void {
         load: () => moduleGet<DesignData>("/m/fleet/design"),
         trust: () => moduleGet<TrustData>("/m/fleet/design/trust"),
         openFile: (path, line) => void openFullPath({ path, line }, false, null).catch((error: unknown) => console.warn("[panel] fleet design", error)),
+      },
+      studio: {
+        load: (fresh) => moduleGet<StudioData>(`/m/fleet/studio${fresh ? "?fresh=1" : ""}`),
+        preflight: (key, path) => modulePost<PreflightResult>("/m/fleet/preflight", { key, path }),
+        forms: (key, path) => modulePost<FormDraftResult>("/m/fleet/forms", { key, path }),
+        openFile: (path, line) => void openFullPath({ path, line }, false, null).catch((error: unknown) => console.warn("[panel] fleet studio", error)),
       },
     });
     return fleet;
