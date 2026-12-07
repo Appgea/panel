@@ -55,8 +55,11 @@ def fleet(*args, timeout=20):
     if not script.exists():
         return 200, {"error": f"{script} is missing"}
     name = " ".join(("fleet",) + args)
+    native = Path.home() / ".local/libexec/ops/current/bin/opshook"
+    command = [str(native), "fleet", *args] if args == ("view",) and os.access(native, os.X_OK) else [sys.executable, str(script), *args]
+    env = dict(os.environ, OPSHOOK_PY=sys.executable, OPSHOOK_FLEET=str(script.resolve()))
     try:
-        ran = subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True, timeout=timeout)
+        ran = subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=env)
         return 200, json.loads(ran.stdout)
     except subprocess.TimeoutExpired:
         return 200, {"error": f"`{name}` did not answer in {timeout} seconds"}
