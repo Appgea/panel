@@ -451,7 +451,7 @@ export function mountDesign(root: HTMLElement, events: DesignEvents): DesignHand
       kids.length || r.own_steps ? null : h("p", "fd-hint", "No abilities. Every run follows this file."),
     ) : null;
     const done = section("What it did", numbers(r.numbers, "Runs and issues"),
-      h("h4", "fd-sub", "Its finds, judged by the builder who took them"), trustBlock((trust?.scouts ?? []).filter((x) => x.side === "lens" && x.name === r.id), "scout"));
+      h("h4", "fd-sub", "Its finds, judged by the builder who took them"), trustBlock((trust?.scouts ?? []).filter((x) => (x.side === "lens" || x.side === "scout") && x.name === r.id), "scout"));
     const kicker = r.runs === "script" ? "Script routine" : isLens ? "Scout lens" : "Agent routine";
     return [hero(isLens ? "lens" : r.runs === "script" ? "script" : "routine", r.id, kicker, r.id, r.title, tags, `Scout ${isLens ? "lens" : "routine"} \`${r.id}\` (${r.path})`),
       body(how, ways, r.runs === "bot" ? done : null, doc(r.doc, r.path))];
