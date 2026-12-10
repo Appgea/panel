@@ -189,7 +189,7 @@ function move(): void {
   });
   const bayHolder = list.find((a) => a.now && (a.now.verb === "test" || a.now.verb === "build") && a.state === "work");
   if (now - T > 12_000 && !list.some((a) => a.id === "pid:150"))
-    list.push(agent({ id: "pid:150", name: "Flash c0ffee", harness: "opencode", room: "tavla", state: "work", headless: true, via: "fleet", model: "gemini-3-flash", issue: 1172, task: "#1172 Tavla: dice sound plays twice", fleet: { unit: "c0ffee", kind: "flash", scout: null, issues: [{ number: 1172, title: "Tavla: dice sound plays twice" }], budget: 30, startedMs: now, flags: [] }, now: step(0, "Read the sound player", "plan", "read") }));
+    list.push(agent({ id: "pid:150", name: "Flash c0ffee", harness: "kosu", room: "tavla", state: "work", headless: true, via: "fleet", model: "gemini-3-flash", issue: 1172, task: "#1172 Tavla: dice sound plays twice", fleet: { unit: "c0ffee", kind: "flash", scout: null, issues: [{ number: 1172, title: "Tavla: dice sound plays twice" }], budget: 30, startedMs: now, flags: [] }, now: step(0, "Read the sound player", "plan", "read") }));
   world = {
     ...world,
     agents: list,

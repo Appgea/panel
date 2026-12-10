@@ -28,5 +28,6 @@ test("a holder names its engine", () => {
   assert.deepEqual(engineOf("codex-a974d24e"), { key: "codex", name: "Codex" });
   assert.deepEqual(engineOf("sol-weekcut"), { key: "codex", name: "Codex" });
   assert.deepEqual(engineOf("claude-e9aca641"), { key: "claude", name: "Claude" });
+  assert.deepEqual(engineOf("kosu-0v1a0hb8"), { key: "kosu", name: "kosu" });
   assert.equal(engineOf("someone").key, "other");
 });
