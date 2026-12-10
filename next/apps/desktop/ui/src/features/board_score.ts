@@ -49,7 +49,7 @@ export function engineOf(holder: string): { key: string; name: string } {
   const head = holder.toLowerCase().split(/[-_\s,]/)[0] ?? "";
   const known: Record<string, string> = {
     claude: "Claude", codex: "Codex", sol: "Codex", terra: "Codex", grok: "Grok", kimi: "Kimi",
-    gemini: "Gemini", opencode: "OpenCode", glm: "GLM", deepseek: "DeepSeek", sonnet: "Claude", haiku: "Claude",
+    gemini: "Gemini", opencode: "OpenCode", kosu: "kosu", glm: "GLM", deepseek: "DeepSeek", sonnet: "Claude", haiku: "Claude",
     opus: "Claude", fable: "Claude", luna: "Codex",
   };
   const name = known[head];

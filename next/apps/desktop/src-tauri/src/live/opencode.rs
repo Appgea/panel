@@ -137,11 +137,11 @@ fn fold(db: &rusqlite::Connection, session: &str) -> Track {
 }
 
 /// The file a tool call names. OpenCode writes `path`; older builds wrote `filePath`.
-fn file_of(input: &Value) -> Option<String> {
+pub(super) fn file_of(input: &Value) -> Option<String> {
     input["path"].as_str().or_else(|| input["filePath"].as_str()).map(str::to_string)
 }
 
-fn step(name: &str, input: &Value, command: Option<&str>, at_ms: u64) -> Option<Step> {
+pub(super) fn step(name: &str, input: &Value, command: Option<&str>, at_ms: u64) -> Option<Step> {
     let file = file_of(input);
     let base = file.as_deref().map(|f| f.rsplit('/').next().unwrap_or(f).to_string()).unwrap_or_default();
     let mut helper = false;

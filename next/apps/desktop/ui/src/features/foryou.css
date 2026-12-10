@@ -261,6 +261,7 @@ button.msg-author:hover { transform: none; text-decoration: underline; }
 .msg-avatar[data-agent="kimi"] { color: #78a8ff; }
 .msg-avatar[data-agent="glm"] { color: #8bc5ff; }
 .msg-avatar[data-agent="opencode"] { color: #d4ee70; }
+.msg-avatar[data-agent="kosu"] { color: #d4ee70; }
 .msg-main > .v { margin: 0; }
 /* Date separator: a hairline with the day sitting on it. */
 .msg-day {

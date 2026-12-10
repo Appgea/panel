@@ -1,8 +1,8 @@
 
 import type { EmberOutcome, FleetTag, Harness, LiveAgent, State } from "./live_types";
 
-export const HARNESS: Record<Harness, string> = { claude: "Claude", codex: "Codex", grok: "Grok", opencode: "OpenCode", gemini: "Gemini", kimi: "Kimi" };
-export const LETTER: Record<Harness, string> = { claude: "C", codex: "X", grok: "G", opencode: "O", gemini: "M", kimi: "K" };
+export const HARNESS: Record<Harness, string> = { claude: "Claude", codex: "Codex", grok: "Grok", opencode: "OpenCode", kosu: "kosu", gemini: "Gemini", kimi: "Kimi" };
+export const LETTER: Record<Harness, string> = { claude: "C", codex: "X", grok: "G", opencode: "O", kosu: "S", gemini: "M", kimi: "K" };
 export const STATE_WORD: Record<State, string> = { work: "Working", think: "Thinking", turn: "Waits for you", idle: "Idle", stuck: "Stuck" };
 export const STATE_RANK: Record<State, number> = { turn: 0, stuck: 1, work: 2, think: 3, idle: 4 };
 

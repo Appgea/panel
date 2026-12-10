@@ -1,6 +1,6 @@
 /**
  * The AI fleet screen's words, apart from its DOM so they can be tested: what a unit is for, what
- * it last said, and what an ended run did. A unit's terminal is a CLI's screen (Codex, OpenCode or
+ * it last said, and what an ended run did. A unit's terminal is a CLI's screen (Codex, kosu, OpenCode or
  * Claude Code), mostly tool calls, spinners and the input box. The owner reads the one sentence the
  * agent last wrote to a person, so that sentence leads and the screen sits behind a click.
  */
@@ -9,7 +9,7 @@ import { appName, cap, lensName } from "./live_text";
 /** The class a unit kind wears, and the CLI that runs it. Live uses the same names and hues. */
 export const CLASS: Record<string, { name: string; engine: string }> = {
   terra: { name: "Terra", engine: "Codex" },
-  flash: { name: "Flash", engine: "OpenCode" },
+  flash: { name: "Flash", engine: "kosu" },
   haiku: { name: "Haiku", engine: "Claude Code" },
   sonnet: { name: "Sonnet", engine: "Claude Code" },
   opus: { name: "Opus", engine: "Claude Code" },

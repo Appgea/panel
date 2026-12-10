@@ -32,7 +32,7 @@ const PAGE = 60;
 const GROUP_MS = 5 * 60_000;
 const SEEN_KEY = "panel.live.seen";
 
-const agentGlyph = (kind: string): IconName => (kind === "codex" || kind === "opencode" ? "code" : kind === "shell" ? "terminal" : "agent");
+const agentGlyph = (kind: string): IconName => (kind === "codex" || kind === "opencode" || kind === "kosu" ? "code" : kind === "shell" ? "terminal" : "agent");
 
 const dayLabel = (at: number): string => {
   const midnight = (value: number): number => new Date(new Date(value).toDateString()).getTime();

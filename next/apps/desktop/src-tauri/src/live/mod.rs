@@ -3,6 +3,7 @@ mod embers;
 mod fleet;
 pub use embers::stopped_by_owner;
 mod jobs;
+mod kosu;
 mod mac;
 mod opencode;
 mod track;
@@ -25,6 +26,7 @@ pub enum Harness {
     Codex,
     Grok,
     Opencode,
+    Kosu,
     Gemini,
     Kimi,
 }
@@ -46,6 +48,7 @@ impl Agent {
             Harness::Codex => "Codex",
             Harness::Grok => "Grok",
             Harness::Opencode => "OpenCode",
+            Harness::Kosu => "kosu",
             Harness::Gemini => "Gemini",
             Harness::Kimi => "Kimi",
         }
@@ -209,7 +212,13 @@ pub fn scan() -> World {
             session: a.pid.and_then(|p| procs.get(&p)).and_then(|p| opencode::session_in_args(&p.args)).or_else(|| a.session.clone()),
         })
         .collect();
-    let oc = opencode::read(&wants, now);
+    let mut oc = opencode::read(&wants, now);
+    let kosus: Vec<kosu::Want> = agents
+        .iter()
+        .filter(|a| a.harness == Harness::Kosu)
+        .filter_map(|a| Some(kosu::Want { agent: a.id.clone(), pid: a.pid?, started_ms: a.started_ms }))
+        .collect();
+    oc.extend(kosu::read(&kosus));
     let parents: Vec<PathBuf> = agents.iter().filter(|a| a.harness == Harness::Claude).filter_map(|a| tracks.get(a.session.as_ref()?)).map(|t| t.path.clone()).collect();
     let subs = track::subs(&parents, now);
     let mut helpers: Vec<Agent> = Vec::new();
@@ -404,6 +413,7 @@ fn classify(args: &str) -> Option<(Harness, bool)> {
         "claude" if !args.contains("--chrome-native-host") => Harness::Claude,
         "codex" if !matches!(sub, "app-server" | "mcp" | "mcp-server" | "login") => Harness::Codex,
         "opencode" if !matches!(sub, "serve" | "web" | "acp") => Harness::Opencode,
+        "kosu" => Harness::Kosu,
         "gemini" => Harness::Gemini,
         "kimi" => Harness::Kimi,
         "grok" => Harness::Grok,
@@ -820,6 +830,8 @@ mod tests {
         assert_eq!(classify("/x/bin/codex app-server --listen unix://"), None);
         assert_eq!(classify("node /opt/homebrew/bin/codex exec do it"), Some((Harness::Codex, true)));
         assert_eq!(classify("/Users/a/.opencode/bin/opencode serve --service"), None);
+        assert_eq!(classify("/Users/a/.local/libexec/ops/current/bin/kosu --auto --prompt-file /x/p.md"), Some((Harness::Kosu, false)));
+        assert_eq!(classify("/Users/a/bin/kosu"), Some((Harness::Kosu, false)));
         assert_eq!(classify("/x/Python /Users/a/ops/runbooks/board.py work"), None);
     }
 

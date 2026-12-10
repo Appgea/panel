@@ -217,7 +217,7 @@ export function update(g: Game, read: Read): void {
 
 function closer(who: string): string {
   if (!who) return "Someone";
-  const m = /^(codex|opencode|claude|grok)-/i.exec(who);
+  const m = /^(codex|opencode|kosu|claude|grok)-/i.exec(who);
   if (!m) return who;
   return m[1].toLowerCase() === "opencode" ? "OpenCode" : cap(m[1].toLowerCase());
 }

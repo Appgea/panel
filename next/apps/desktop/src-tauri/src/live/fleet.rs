@@ -169,6 +169,21 @@ mod tests {
         assert_eq!(named_in("/bin/zsh -lic source /Users/a/.appgeapanel/state/fleet/39a594.sh"), Some("39a594".into()));
         assert_eq!(named_in("cat /Users/a/.appgeapanel/state/fleet/units.json"), None);
         assert_eq!(named_in("claude"), None);
+        assert_eq!(named_in("/bin/zsh /Users/a/.appgeapanel/state/fleet/8ae149.sh"), Some("8ae149".into()));
+        assert_eq!(named_in("/Users/a/.local/libexec/ops/current/bin/kosu --auto --prompt You are fleet builder 8ae149. Read it"), Some("8ae149".into()));
+    }
+
+    #[test]
+    fn a_kosu_run_inside_a_unit_script_belongs_to_that_unit() {
+        let proc = |ppid: u32, args: &str| Proc { ppid, cpu: 0.0, age_s: None, args: args.to_string() };
+        let procs = HashMap::from([
+            (100, proc(1, "tmux -L fleet new-session -d -s flash-8ae149")),
+            (101, proc(100, "/bin/zsh -lic source /Users/a/.appgeapanel/state/fleet/8ae149.sh")),
+            (102, proc(101, "/Users/a/.local/libexec/ops/current/bin/kosu --auto --prompt-file /Users/a/.appgeapanel/state/fleet/8ae149.prompt")),
+            (200, proc(1, "/Users/a/bin/kosu --auto --prompt-file /x/p.md")),
+        ]);
+        assert_eq!(unit_of(102, &procs), Some("8ae149".into()));
+        assert_eq!(unit_of(200, &procs), None);
     }
 
     #[test]

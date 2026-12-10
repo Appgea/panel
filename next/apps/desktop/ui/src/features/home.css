@@ -498,6 +498,7 @@
 .home-act-ico[data-agent="kimi"] { color: #78a8ff; }
 .home-act-ico[data-agent="glm"] { color: #8bc5ff; }
 .home-act-ico[data-agent="opencode"] { color: #d4ee70; }
+.home-act-ico[data-agent="kosu"] { color: #d4ee70; }
 .home-act-body { display: grid; gap: 1px; min-width: 0; }
 .home-act-line { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .home-act-project { color: var(--ink); font-size: var(--text-sm); font-weight: 750; }

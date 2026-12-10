@@ -2,7 +2,7 @@ import type { FleetView } from "./fleet";
 import type { BoardFeed } from "./live_cards";
 import type { Facts } from "./live_facts";
 
-export type Harness = "claude" | "codex" | "grok" | "opencode" | "gemini" | "kimi";
+export type Harness = "claude" | "codex" | "grok" | "opencode" | "kosu" | "gemini" | "kimi";
 export type State = "work" | "think" | "turn" | "idle" | "stuck";
 export type Station = "plan" | "build" | "check" | "ship";
 export type EmberOutcome = "done" | "failed" | "stopped" | "crashed" | "stuck";
