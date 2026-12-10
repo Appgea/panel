@@ -11,6 +11,7 @@ export type SessionKind =
   | "opencode"
   | "opencode-kimi-k3"
   | "opencode-deepseek-v4-flash"
+  | "kosu"
   | "shell"
   | "fleet";
 
@@ -27,6 +28,7 @@ export const ENGINES: EngineDef[] = [
   { kind: "opencode-kimi-k3", glyph: "code", name: "Kimi K3", sub: "opencode" },
   { kind: "opencode-deepseek-v4-flash", glyph: "code", name: "DeepSeek v4 Flash", sub: "opencode" },
   { kind: "dshline", glyph: "code", name: "DeepSeek", sub: "Harness" },
+  { kind: "kosu", glyph: "code", name: "kosu", sub: "DeepSeek Flash" },
 ];
 
 const AGENT_KINDS = new Set(ENGINES.filter((e) => e.kind !== "shell").map((e) => e.kind));
