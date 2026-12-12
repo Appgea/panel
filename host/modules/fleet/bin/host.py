@@ -50,6 +50,27 @@ def respond_bytes(status, content_type, data):
     sys.stdout.buffer.write(data)
 
 
+def delivery_details(view):
+    root = Path(os.environ.get("FLEET_STATE") or state_path().parent / "fleet")
+    try:
+        live = json.loads((root / "units.json").read_text())
+    except (OSError, ValueError):
+        live = {}
+    for row in [*(view.get("units") or []), *(view.get("today") or [])]:
+        uid = row.get("id") or row.get("unit") or ""
+        if not re.fullmatch(r"[a-f0-9]{6}", uid):
+            continue
+        try:
+            details = json.loads((root / "traces" / f"{uid}.json").read_text()).get("delivery", {})
+        except (OSError, ValueError, AttributeError):
+            details = {}
+        if "id" in row:
+            details.update(live.get(uid, {}).get("delivery", {}))
+        if details:
+            row["delivery"] = details
+    return view
+
+
 def fleet(*args, timeout=20):
     script = ops_path() / "runbooks/fleet.py"
     if not script.exists():
@@ -60,7 +81,8 @@ def fleet(*args, timeout=20):
     env = dict(os.environ, OPSHOOK_PY=sys.executable, OPSHOOK_FLEET=str(script.resolve()))
     try:
         ran = subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=env)
-        return 200, json.loads(ran.stdout)
+        data = json.loads(ran.stdout)
+        return 200, delivery_details(data) if args == ("view",) and isinstance(data, dict) else data
     except subprocess.TimeoutExpired:
         return 200, {"error": f"`{name}` did not answer in {timeout} seconds"}
     except ValueError:

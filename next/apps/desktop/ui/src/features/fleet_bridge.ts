@@ -1,4 +1,4 @@
-import type { FleetHistoryItem, FleetRun, FleetUnit, FleetView } from "./fleet";
+import type { Delivery, FleetHistoryItem, FleetRun, FleetUnit, FleetView } from "./fleet";
 import { briefSaid, className, duration, lastStep, marks, mission, runHeadline, tidy } from "./fleet_words";
 import { insignia } from "./game_art";
 import type { BoardIssue } from "./live_cards";
@@ -354,6 +354,7 @@ export function mountBridge(root: HTMLElement, events: BridgeEvents): BridgeHand
           top.append(h("span", "br-dot"), h("b", "", unitName(u)), h("span", "", m.app || u.role || ""));
           const mid = h("div", "br-tile-m", plain(m.title));
           const parts: HTMLElement[] = [top, mid];
+          if (u.delivery?.phase) parts.push(h("span", "br-check-step", u.delivery.phase));
           if (words) parts.push(h("div", "br-tile-said", words));
           if (step) {
             const did = h("div", "br-tile-did");
@@ -432,6 +433,38 @@ export function mountBridge(root: HTMLElement, events: BridgeEvents): BridgeHand
     return box;
   }
 
+  function progress(data?: Delivery, closed = 0): HTMLElement[] {
+    if (!data) return [];
+    const box = h("section", "br-d-box br-progress");
+    const label = closed ? `${closed} closed · per issue` : data.phase || "This run";
+    box.append(h("div", "br-d-label", [data.runner, label].filter(Boolean).join(" · ")));
+    const stats = h("div", "br-delivery");
+    const stat = (value: string, caption: string) => {
+      const cell = h("div");
+      cell.append(h("b", "", value), h("span", "", caption));
+      stats.append(cell);
+    };
+    const count = closed || 1;
+    if (data.turns != null) stat(String(Math.round(data.turns / count * 10) / 10), "AI turns");
+    if (data.equivalent != null) {
+      stat("$" + (data.equivalent / count).toFixed(2), "List rate");
+      stats.title = "Estimated at uncached model prices. Your bill may differ.";
+    }
+    if (data.failedSeconds != null) stat(Math.ceil(data.failedSeconds / count) + "s", "Failed checks");
+    if (stats.childElementCount) box.append(stats);
+    for (const p of data.patches ?? []) {
+      const row = h("div", "br-patch");
+      row.append(h("span", "", p.path), h("b", "", "+" + p.added), h("b", "", "−" + p.removed));
+      box.append(row);
+      if (p.snippet) {
+        const lines = h("pre", "br-patch-code");
+        for (const s of p.snippet.split("\n")) lines.append(h("span", s.startsWith("+") ? "plus" : "minus", s));
+        box.append(lines);
+      }
+    }
+    return box.childElementCount > 1 || data.phase ? [box] : [];
+  }
+
   function paintDrawer(d: BridgeData): void {
     drawer.hidden = !picked;
     if (!picked) return;
@@ -461,7 +494,7 @@ export function mountBridge(root: HTMLElement, events: BridgeEvents): BridgeHand
       const hist = historyBlock(run.history, "No detailed trace saved for this finished run.");
       const meta = h("div", "br-d-meter", "");
       meta.append(h("span", "", `${duration(run.minutes)} · ${run.tokens} tokens`));
-      drawer.replaceChildren(close, head, title, ...(saidCard ? [saidCard] : []), hist, meta);
+      drawer.replaceChildren(close, head, title, ...progress(run.delivery, run.closed.length), ...(saidCard ? [saidCard] : []), hist, meta);
       return;
     }
     const u = (d.view.units ?? []).find((x) => x.id === picked);
@@ -494,7 +527,7 @@ export function mountBridge(root: HTMLElement, events: BridgeEvents): BridgeHand
     const keep = old?.scrollTop ?? 0;
     const pre = h("pre", "br-d-term", tidy(u.screen) || "Nothing on its terminal yet.");
     pre.tabIndex = 0;
-    drawer.replaceChildren(close, head, title, ...flags, ...(saidCard ? [saidCard] : []), hist, meter, pre);
+    drawer.replaceChildren(close, head, title, ...flags, ...progress(u.delivery), ...(saidCard ? [saidCard] : []), hist, meter, pre);
     pre.scrollTop = atEnd ? pre.scrollHeight : keep;
   }
 

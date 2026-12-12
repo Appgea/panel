@@ -88,6 +88,20 @@
 .br-drawer { position: absolute; top: 12px; right: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 10px; width: min(440px, calc(100% - 24px)); padding: 14px; border: 1px solid var(--br-hull); border-radius: 12px; background: var(--br-deck); box-shadow: 0 12px 40px rgb(0 0 0 / 0.45); z-index: 2; overflow: hidden; }
 .br-close { position: absolute; top: 8px; right: 10px; width: 28px; height: 28px; border: 0; border-radius: 6px; background: none; color: var(--br-dim) !important; font-size: 20px; line-height: 1; }
 .br-close:hover { background: var(--br-deck-2); }
+.br-drawer { overflow-y: auto; overflow-wrap: anywhere; }
+.br-drawer > :not(.br-d-term) { flex-shrink: 0; }
+.br-check-step { color: var(--br-signal); font-size: 12px; }
+.br-delivery, .br-patch { display: flex; align-items: baseline; gap: 10px; font-variant-numeric: tabular-nums; }
+.br-delivery { margin-block: 8px; }
+.br-delivery div { flex: 1; }
+.br-delivery b { display: block; font: 600 17px var(--br-display); }
+.br-delivery span { color: var(--br-dim); font-size: 11px; }
+.br-patch { border-top: 1px solid var(--br-hull); padding-block: 6px; font: 11px var(--br-mono); }
+.br-patch span { flex: 1; min-width: 0; }
+.br-patch b:first-of-type, .br-patch-code .plus { color: var(--br-ok); }
+.br-patch b:last-child, .br-patch-code .minus { color: var(--br-crit); }
+.br-patch-code { margin: 0 0 6px; white-space: pre-wrap; font: 11px/1.55 var(--br-mono); }
+.br-patch-code span { display: block; }
 .br-d-head { display: flex; align-items: center; gap: 8px; padding-right: 34px; }
 .br-d-head b { font-family: var(--br-display); font-size: 16px; font-weight: 600; }
 .br-d-head span:last-child { color: var(--br-dim); font-size: 12px; }

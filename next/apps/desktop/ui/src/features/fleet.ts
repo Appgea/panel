@@ -14,7 +14,17 @@ export type FleetHistoryItem = {
   kind: "act" | "edit" | "test" | "fail" | "say";
   text: string;
 };
+export type Delivery = {
+  runner?: string;
+  turns?: number | null;
+  equivalent?: number;
+  failedSeconds?: number;
+  checks?: number;
+  phase?: string;
+  patches?: { path: string; added: number; removed: number; snippet?: string }[];
+};
 export type FleetUnit = {
+  delivery?: Delivery;
   id: string;
   kind: string;
   app: string | null;
@@ -31,6 +41,7 @@ export type FleetUnit = {
   screen: string;
 };
 export type FleetRun = {
+  delivery?: Delivery;
   time: string;
   unit: string;
   kind: string;
