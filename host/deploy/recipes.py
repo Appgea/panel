@@ -255,21 +255,24 @@ def facebook(t, j, publish, accounts):
 
 def instagram(t, j, publish, accounts):
     instagram_prep(t)
-    t.click(r'"(New post|Create|Yeni gönderi|Oluştur)"')
+    t.click(r'"(New post|Create|Yeni [gG]önderi|Oluştur)"')
     if t.has(r'"(Post|Gönderi)"$'):
         t.click(r'"(Post|Gönderi)"$')
     t.upload(r'input:file .*video/mp4', j['video'], wait=20)
+    # A one-time "video posts are now shared as Reels" notice (2026-12-13).
+    if t.find(r'button "(OK|Tamam)"$', wait=5, enabled=False, quiet=True)[0] is not None:
+        t.click(r'button "(OK|Tamam)"$')
     for _ in range(2):  # crop: keep the original frame
         if t.has(r'role=button "(Original|Orijinal)"'):
             break
-        t.click(r'^\[\d+\] div role=button ""', wait=10)
+        t.click(r'^\[\d+\] (div role=button ""|button "(Select crop|Kırpmayı seç)")', wait=10)  # labelled since 2026-12
     if t.has(r'role=button "(Original|Orijinal)"'):
         t.click(r'role=button "(Original|Orijinal)"')
     t.click(r'role=button "(Next|İleri)"')
     if j.get('cover') and t.has(r'input:file "" accept=image/jpeg'):
         t.upload(r'input:file "" accept=image/jpeg', j['cover'])
     t.click(r'role=button "(Next|İleri)"')
-    t.type(r'editable role=textbox "(Add a caption|Açıklama yaz)', j['caption'])
+    t.type(r'editable role=textbox "(Add a caption|Write a caption|Açıklama yaz|Bir açıklama ekle)', j['caption'])
     if publish:
         t.click(r'role=button "(Share|Paylaş)"', publish=True)
         t.find(r'.', wait=5, enabled=False)
@@ -308,7 +311,7 @@ FIRST = {  # what each platform must show right after open + verify; `post --che
     'youtube': r'"(Upload videos|Video yükle)"',
     'tiktok': r'input:file .*accept=(video|\.mp4)',  # 2026-12: TikTok lists extensions
     'facebook': r'"(Gönderi oluştur|Create post)"',
-    'instagram': r'"(New post|Create|Yeni gönderi|Oluştur)"',
+    'instagram': r'"(New post|Create|Yeni [gG]önderi|Oluştur)"',
     'x': r'input:file .*video/mp4',
 }
 
