@@ -7,6 +7,7 @@
 import { moduleGet, modulePost } from "./modules";
 import { invoke } from "@tauri-apps/api/core";
 import "./revenuecat.css";
+import { offerTrials } from "./offerTrials";
 
 const M = "/m/revenuecat";
 const q = (value: string): string => encodeURIComponent(value);
@@ -217,7 +218,10 @@ export function mountRevenueCat(pane: HTMLElement): RevenueCatHandle {
 
   async function load(refresh = false): Promise<void> {
     root.innerHTML = `<div class="rc-loading">Loading RevenueCat metrics…</div>`;
-    latest = await getData(projectPath, refresh);
+    const path = projectPath;
+    const data = await getData(path, refresh);
+    if (path !== projectPath) return;
+    latest = data;
     paint(latest);
     if (refresh) {
       window.dispatchEvent(new CustomEvent("panel-revenuecat-updated", { detail: projectPath }));
@@ -233,7 +237,7 @@ export function mountRevenueCat(pane: HTMLElement): RevenueCatHandle {
       : data.configured
         ? `Reconnect this project's read-only key to ${data.storageTarget ?? "macOS Keychain"}.`
         : "Connect one RevenueCat project to this Panel project.";
-    root.append(head);
+    root.append(head, offerTrials(projectPath));
 
     if (data.status === "needs_setup") {
       paintSetup(data);

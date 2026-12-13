@@ -132,5 +132,66 @@ class RevenueCatHostTests(unittest.TestCase):
         self.assertEqual(projects, [{"id": "proj87654321", "name": "Pisti"}])
 
 
+TRIAL_SPEC = importlib.util.spec_from_file_location(
+    "experiments", Path(__file__).parent / "bin" / "experiments.py"
+)
+offers = importlib.util.module_from_spec(TRIAL_SPEC)
+TRIAL_SPEC.loader.exec_module(offers)
+
+
+class OfferTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.plan = dict(action="create", app="pisti", experiment="copy", audience="new",
+                         variant="adFree", percent=50, days=14)
+        offers.panel(self.root, self.plan)
+
+    def test_assignment_survives_failed_replacement_and_can_resume(self):
+        with self.assertRaises(ValueError):
+            offers.panel(self.root, {**self.plan, "percent": 1})
+        with self.assertRaises(ValueError):
+            offers.panel(self.root, {**self.plan, "experiment": "invalid", "days": 0})
+        offers.panel(self.root, {**self.plan, "experiment": "tables", "variant": "tables"})
+        switch = dict(action="use", app="pisti", experiment="copy")
+        rows = offers.panel(self.root, switch)["trials"]
+        self.assertEqual([r["experiment"] for r in rows if r["enabled"]], ["copy"])
+        offers.panel(self.root, {**switch, "action": "pause"})
+        db = offers.database(self.root)
+        self.addCleanup(db.close)
+        self.assertIsNone(offers.endpoint(db, "pisti", None))
+        offers.panel(self.root, switch)
+        self.assertEqual(offers.endpoint(db, "pisti", None)["percent"], 50)
+        with mock.patch.object(offers.time, "time", return_value=2**40):
+            self.assertIsNone(offers.endpoint(db, "pisti", None))
+            with self.assertRaises(ValueError):
+                offers.panel(self.root, switch)
+
+    def test_retries_and_out_of_order_delivery_do_not_inflate_conversion(self):
+        offers.panel(self.root, dict(action="use", app="sagar", experiment="copy"))
+        db = offers.database(self.root)
+        self.addCleanup(db.close)
+        with db:
+            for prefix in ("7fff", "8000"):
+                for event in ("purchase", "view", "view", "checkout", "purchase"):
+                    offers.endpoint(db, "pisti", json.dumps({
+                        "participant": prefix + "0000-0000-4000-8000-000000000000",
+                        "experiment": "copy", "event": event,
+                    }))
+        by_app = {r["app"]: r["groups"] for r in offers.panel(self.root)["trials"]}
+        for group in by_app["pisti"]:
+            self.assertEqual((group["views"], group["checkouts"], group["purchases"]), (1, 1, 1))
+        self.assertEqual(sum(r["views"] for r in by_app["sagar"]), 0)
+
+    def test_recommendations_wait_for_expiry_and_a_plausible_split(self):
+        groups = [dict(views=500, purchases=5), dict(views=500, purchases=100)]
+        self.assertIn("Collecting", offers.recommendation(groups, 50, False, True))
+        self.assertIn("uneven", offers.recommendation(groups, 90, True, True))
+        self.assertIn("Alternative leads", offers.recommendation(groups, 50, True, True))
+        self.assertIn("Standard leads", offers.recommendation(groups[::-1], 50, True, True))
+        self.assertIn("No clear", offers.recommendation(groups[:1] * 2, 50, True, True))
+
+
 if __name__ == "__main__":
     unittest.main()

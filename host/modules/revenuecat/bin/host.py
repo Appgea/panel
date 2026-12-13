@@ -547,6 +547,16 @@ def main() -> None:
     value = lambda name, default="": (query.get(name) or [default])[0]
     root = value("root")
 
+    if parsed.path == "/trials" and method in ("GET", "POST"):
+        import experiments
+        try:
+            body = json.loads(sys.stdin.buffer.read()) if method == "POST" else None
+            if method == "POST" and not isinstance(body, dict):
+                raise ValueError("Invalid experiment.")
+            return respond(200, experiments.panel(_STATE, body))
+        except ValueError as error:
+            return respond(400, {"error": str(error)})
+
     if method == "GET" and parsed.path == "/status":
         return respond(200, status_payload(root))
     if method == "GET" and parsed.path == "/discover":

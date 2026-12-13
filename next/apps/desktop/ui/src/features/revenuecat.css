@@ -1,3 +1,16 @@
+.rc-trials { margin: 0 0 20px; padding: 12px 0; border-block: 1px solid var(--line); color: var(--ink); }
+.rc-trials summary { cursor: pointer; font-weight: 650; }
+.rc-trials summary small { margin-left: 8px; color: var(--rc); }
+.rc-trials p, .rc-trials span, .rc-trials label { color: var(--ink-dim); font-size: var(--text-xs); line-height: 1.5; }
+.rc-trials form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(158px,100%), 1fr)); gap: 12px; align-items: end; }
+.rc-trials label { display: grid; gap: 4px; min-width: 0; }
+.rc-trials input, .rc-trials select { min-width: 0; height: 34px; padding: 6px 8px; color: var(--ink); background: var(--bg-sunken); border: 1px solid var(--line); border-radius: 7px; }
+.rc-trials button[type=submit] { background: var(--rc); color: var(--on-accent); font-weight: 650; }
+.rc-trials section { padding: 14px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.rc-trials section strong { display: block; }
+.rc-trials section div { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; font-size: var(--text-xs); }
+.rc-trials section b { min-width: 140px; }
+.rc-trials section button { margin: 0 8px 6px 0; }
 .rc-root {
   --rc: var(--m-rc);
   min-height: 100%;
