@@ -111,7 +111,10 @@ export function mountPulse(events: {
   const loadAnalytics = (names: Map<string, string>): void => {
     if (!events.analyticsInstalled()) return;
     analyticsAt = Date.now();
-    void moduleGet<{ ranking?: AnalyticsRow[] }>("/m/analytics/portfolio?days=28")
+    let source = "";
+    try { if (localStorage.getItem("analytics.board") === "appgea") source = "&source=appgea"; }
+    catch { console.warn("Analytics board preference unavailable"); }
+    void moduleGet<{ ranking?: AnalyticsRow[] }>("/m/analytics/portfolio?days=28" + source)
       .then((board) => {
         const next = new Map<string, Verdict>();
         for (const row of board.ranking ?? []) {

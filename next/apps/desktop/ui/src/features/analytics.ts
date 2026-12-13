@@ -56,7 +56,7 @@ type RoleAudit = {
   instrumented: boolean;
 };
 
-/** Three-way diff: what the Dart can emit × what a role claims × what GA4 actually saw. */
+/** Three-way diff: events in source × declared roles × received events. */
 type Coverage = {
   scanned: boolean;
   coded_total: number;
@@ -98,6 +98,7 @@ type AppBundle = {
   totals: Record<string, number>;
   retention: Record<string, number>;
   series: Point[];
+  realtime?: { users: number; events: number };
   events: Array<{ event: string; count: number; users: number }>;
   data_through: string;
   generated_at?: number;
@@ -257,18 +258,23 @@ function activityChart(series: Point[]): string {
 /* ============================================================ dashboard card
  * Deliberately dumb: state badge + one number + 14-day sparkline. All depth lives in the tab.
  */
+function sourceFor(path: string): boolean {
+  try { return localStorage.getItem("analytics.source." + path) === "appgea"; }
+  catch { return false; }
+}
+
 export async function paintAnalyticsCard(path: string, host: HTMLElement): Promise<void> {
   host.innerHTML = `<div class="an-card-loading">reading analytics…</div>`;
   let data: AppBundle;
   try {
-    data = await moduleGet<AppBundle>(`${M}/widget?root=${q(path)}`);
+    data = await moduleGet<AppBundle>(`${M}/widget?root=${q(path)}${sourceFor(path) ? "&source=appgea" : ""}`);
   } catch (error) {
     host.innerHTML = `<div class="an-card-empty"><small></small></div>`;
     host.querySelector("small")!.textContent = String(error);
     return;
   }
   if (data.linked === false || !data.property_id) {
-    host.innerHTML = `<div class="an-card-empty"><small>Not linked to a GA4 property yet.</small></div>`;
+    host.innerHTML = `<div class="an-card-empty"><small>${sourceFor(path) ? "Waiting for Appgea events." : "Not linked to a GA4 property yet."}</small></div>`;
     return;
   }
   const dau = count(data.totals?.active_users);
@@ -289,6 +295,8 @@ export async function paintAnalyticsCard(path: string, host: HTMLElement): Promi
 export function mountAnalytics(root: HTMLElement): AnalyticsHandle {
   let days: number = 28;
   let path = "";
+  let localSource = false;
+  let generation = 0;
   let bundle: AppBundle | null = null;
   let setup: Setup | null = null;
   let preset = "retention_wall";
@@ -309,8 +317,8 @@ export function mountAnalytics(root: HTMLElement): AnalyticsHandle {
     retention_wall: "Of the people who first used the app in the measured cohort, this shows how many returned 1, 7, and 30 days later. The “floor” is a comparison point for casual apps—not a universal target.",
     first_session: "This compares how many unique people fired each milestone event. It suggests where people stop, but it does not prove that the same people completed the events in this exact order.",
     ad_monetization: "These are tracked ad and purchase events, not revenue. Use them to see whether monetization moments are happening; use RevenueCat or ad-network reporting for money.",
-    acquisition: "This groups first-time users by the channel GA4 credits for bringing them in. “Organic” means GA4 did not classify the channel as paid.",
-    instrumentation: "This compares analytics events found in the app’s source code with events seen by GA4. A coded event that stays silent may be unused, unreachable, or broken.",
+    acquisition: "This groups first-time users by the first recorded acquisition channel.",
+    instrumentation: "This compares analytics events found in the app’s source code with recorded events. A coded event that stays silent may be unused, unreachable, or broken.",
   };
 
   function shell(): HTMLElement {
@@ -318,12 +326,24 @@ export function mountAnalytics(root: HTMLElement): AnalyticsHandle {
       <header class="an-head">
         <div class="an-head-copy"><small>ANALYTICS</small><h2 class="an-title">Analytics</h2></div>
         <div class="an-head-tools">
+          <select class="an-source" aria-label="Analytics source"><option value="ga4">Google Analytics</option><option value="appgea">Appgea</option></select>
           <span class="an-freshness" hidden></span>
           <div class="an-window" role="tablist"></div>
-          <button class="an-refresh" type="button" title="Refresh this app from GA4">↻</button>
+          <button class="an-refresh" type="button" title="Refresh this app">↻</button>
         </div>
       </header>
       <div class="an-body"></div>`;
+    const source = root.querySelector<HTMLSelectElement>(".an-source")!;
+    source.value = localSource ? "appgea" : "ga4";
+    source.onchange = () => {
+      localSource = source.value === "appgea";
+      try { if (path) localStorage.setItem("analytics.source." + path, source.value); }
+      catch { console.warn("Analytics source is temporary. Storage is unavailable."); }
+      setup = null;
+      bundle = null;
+      clientSavedAt = null;
+      void load();
+    };
     const windows = root.querySelector<HTMLElement>(".an-window")!;
     for (const option of WINDOWS) {
       const b = el("button", `an-window-opt${option === days ? " is-active" : ""}`) as HTMLButtonElement;
@@ -466,7 +486,7 @@ export function mountAnalytics(root: HTMLElement): AnalyticsHandle {
         <span class="an-state-action"></span>
         <div class="an-run-meta">
           <span class="an-run-chip"><i></i>${streak ? `${streak}-day active streak` : "no active streak"}</span>
-          <span class="an-run-chip">${count(data.totals?.active_users)} people reached</span>
+          <span class="an-run-chip">${count(data.totals?.active_users)} ${localSource ? "active installs" : "people reached"}</span>
         </div>
       </div>
       <div class="an-state-right">
@@ -493,7 +513,7 @@ export function mountAnalytics(root: HTMLElement): AnalyticsHandle {
         <div><b>Verdict</b><p>A rule-based diagnosis, not a fact. The sentence beside it is the recommended next move.</p></div>
         <div><b>Health estimate</b><p>A 0–100 blend of return rate, session length, and engagement. Compare direction; do not treat it as revenue.</p></div>
         <div><b>Selected window</b><p>Activity uses the selected ${days} days. Return rates use an older cohort because users need time to reach Day 30.</p></div>
-        <div><b>Data freshness</b><p>GA4 is complete through ${data.data_through}. Panel reuses that finished snapshot until another day completes.</p></div>
+        <div><b>Data freshness</b><p>${localSource ? "Appgea" : "Google Analytics"} reports completed days through ${data.data_through}.</p></div>
       </div>`;
     guide.addEventListener("toggle", () => { guideOpen = guide.open; });
     host.append(guide);
@@ -503,10 +523,10 @@ export function mountAnalytics(root: HTMLElement): AnalyticsHandle {
     const t = data.totals ?? {};
     const row = el("div", "an-stats");
     const stats: Array<[string, string, string, string]> = [
-      [count(t.active_users), "active users", trendLabel(data.trend_wow), "Distinct people who used the app during this window."],
-      [count(t.new_users), "first-time users", "", "People whose first recorded use happened during this window."],
+      [count(t.active_users), localSource ? "active installs" : "active users", trendLabel(data.trend_wow), "Distinct people who used the app during this window."],
+      [count(t.new_users), localSource ? "first-time installs" : "first-time users", "", "People whose first recorded use happened during this window."],
       [duration(t.session_seconds), "average session", "", "Average time between opening and leaving or becoming inactive."],
-      [percent(t.engagement_rate), "engaged sessions", "", "The share of sessions GA4 considers meaningfully active."],
+      [percent(t.engagement_rate), "engaged sessions", "", "The share of sessions counted as engaged."],
       [count(t.sessions), "total sessions", "", "App-use periods. One person can create several sessions."],
     ];
     for (const [v, label, sub, help] of stats) {
@@ -641,7 +661,7 @@ export function mountAnalytics(root: HTMLElement): AnalyticsHandle {
       }
       host.append(grid);
       const read = el("small", "an-lens-note");
-      read.textContent = `read from ${cov.files_read} Dart files`;
+      read.textContent = `read from ${cov.files_read} source files`;
       host.append(read);
     }
 
@@ -700,7 +720,7 @@ export function mountAnalytics(root: HTMLElement): AnalyticsHandle {
     if (cov?.phantom.length) {
       const box = el("div", "an-drift");
       const head = el("small", "an-lens-note");
-      head.textContent = "fires in GA4 with no call site in this repo (SDK/plugin, or the live build is older than the code):";
+      head.textContent = "fires with no call site in this repo (SDK/plugin, or the live build is older than the code):";
       box.append(head);
       const chips = el("div", "an-chips");
       for (const e of cov.phantom.slice(0, 16)) { const c = el("span", "an-chip is-drift"); c.textContent = e; chips.append(c); }
@@ -803,7 +823,7 @@ export function mountAnalytics(root: HTMLElement): AnalyticsHandle {
     bar.innerHTML = `<i class="paid" style="width:${total ? (paid / total) * 100 : 0}%"></i>`;
     host.append(bar);
     const legend = el("div", "an-acq-legend");
-    legend.innerHTML = `<span><i class="paid"></i>paid ${count(paid)}</span><span><i class="organic"></i>organic ${count(total - paid)}</span>`;
+    legend.innerHTML = `<span><i class="paid"></i>paid ${count(paid)}</span><span><i class="organic"></i>${localSource ? "other or unknown" : "organic"} ${count(total - paid)}</span>`;
     host.append(legend);
     const channels = (p.channels as Array<{ channel: string; new_users: number }>) ?? [];
     if (channels.length) {
@@ -821,13 +841,56 @@ export function mountAnalytics(root: HTMLElement): AnalyticsHandle {
 
   /* ----------------------------------------------------------------- flow */
 
+  function eventExplorer(host: HTMLElement, data: AppBundle): void {
+    const details = document.createElement("details");
+    details.className = "an-events";
+    details.innerHTML = `<summary>Explore events</summary><form>
+      <input name="event" list="an-names" required placeholder="Event" aria-label="Event name">
+      <datalist id="an-names"></datalist>
+      <input name="field" required value="platform" placeholder="Parameter or user_property" aria-label="Dimension">
+      <button type="submit">Break down</button></form><div></div>`;
+    const form = details.querySelector("form")!;
+    const out = details.querySelector("div")!;
+    const list = form.querySelector("datalist")!;
+    for (const e of data.events) {
+      if (e.event === "first_open" || e.event === "session_start") continue;
+      list.append(new Option(`${count(e.users)} installs · ${count(e.count)} events`, e.event));
+    }
+    form.querySelector("input")!.value = list.options[0]?.value || "";
+    let request = 0;
+    form.onsubmit = async ev => {
+      ev.preventDefault();
+      const seq = ++request;
+      const params = new FormData(form);
+      const query = new URLSearchParams({ source: "appgea", app: data.app, days: String(days),
+        event: String(params.get("event")), field: String(params.get("field")) });
+      out.textContent = "Loading…";
+      try {
+        const result = await moduleGet<{rows: {label: string; hits: number; users: number}[]}>(`${M}/breakdown?${query}`);
+        if (seq !== request) return;
+        out.textContent = result.rows.length ? "" : "No values in these completed days.";
+        for (const row of result.rows) {
+          const line = el("p", "");
+          line.textContent = `${row.label} · ${count(row.users)} installs · ${count(row.hits)} events`;
+          out.append(line);
+        }
+      } catch (error) { if (seq === request) out.textContent = String(error); }
+    };
+    host.append(details);
+  }
+
   function render(): void {
     const body = shell();
     const titleEl = root.querySelector<HTMLElement>(".an-title")!;
     if (setup && !setup.has_credential) { titleEl.textContent = "Analytics"; paintSetup(body); return; }
     if (discovering) { note(body, "Searching for keys…", "Testing each against GA4.", "muted"); return; }
-    if (loading) { note(body, "Reading GA4…", "", "muted"); return; }
+    if (loading) { note(body, "Reading analytics…", "", "muted"); return; }
 
+    if (localSource && bundle && !bundle.linked) {
+      titleEl.textContent = bundle.app;
+      note(body, "Waiting for the first event", `No Appgea events received at /v1/${bundle.app}. Collection requires consent and a configured endpoint.`, "muted");
+      return;
+    }
     if (bundle && (bundle.linked === false || !bundle.property_id)) {
       titleEl.textContent = bundle.app;
       note(body, "Not linked to a GA4 property", `${bundle.app} has no matching Analytics property yet.`, "warn");
@@ -846,9 +909,19 @@ export function mountAnalytics(root: HTMLElement): AnalyticsHandle {
     }
 
     titleEl.textContent = bundle.app;
+    if (localSource && bundle.realtime) {
+      const live = el("div", "an-live");
+      live.textContent = `Last 30 minutes · ${count(bundle.realtime.users)} installs · ${count(bundle.realtime.events)} events`;
+      body.append(live);
+      if (!bundle.totals.event_count) {
+        note(body, "No completed days with events", "Daily results use completed UTC days. Recent activity appears above.", "muted");
+        return;
+      }
+    }
     stateBanner(body, bundle);
     readingGuide(body, bundle);
     statRow(body, bundle);
+    if (localSource) eventExplorer(body, bundle);
     const chart = el("section", "an-activity");
     chart.innerHTML = activityChart(bundle.series ?? []);
     body.append(chart);
@@ -858,7 +931,8 @@ export function mountAnalytics(root: HTMLElement): AnalyticsHandle {
   }
 
   async function load(refresh = false): Promise<void> {
-    if (!refresh && path) {
+    const ticket = ++generation;
+    if (!localSource && !refresh && path) {
       const local = cachedBundle(path, days);
       if (local) {
         bundle = local.data;
@@ -871,12 +945,20 @@ export function mountAnalytics(root: HTMLElement): AnalyticsHandle {
     loading = true;
     render();
     try {
-      setup = await moduleGet<Setup>(`${M}/setup${refresh ? "?refresh=1" : ""}`);
-      if (!setup.has_credential) { loading = false; render(); return; }
+      if (!localSource) {
+        const next = await moduleGet<Setup>(`${M}/setup${refresh ? "?refresh=1" : ""}`);
+        if (ticket !== generation) return;
+        setup = next;
+        if (!setup.has_credential) { loading = false; render(); return; }
+      } else {
+        setup = null;
+      }
       if (path) {
-        bundle = await moduleGet<AppBundle>(`${M}/app?root=${q(path)}&days=${days}${refresh ? "&refresh=1" : ""}`);
+        const next = await moduleGet<AppBundle>(`${M}/app?root=${q(path)}&days=${days}${localSource ? "&source=appgea" : ""}${refresh ? "&refresh=1" : ""}`);
+        if (ticket !== generation) return;
+        bundle = next;
         clientSavedAt = null;
-        rememberBundle(path, days, bundle);
+        if (!localSource) rememberBundle(path, days, bundle);
       } else {
         bundle = null;
         clientSavedAt = null;
@@ -884,6 +966,7 @@ export function mountAnalytics(root: HTMLElement): AnalyticsHandle {
       loading = false;
       render();
     } catch (error) {
+      if (ticket !== generation) return;
       loading = false;
       const body = shell();
       note(body, "Analytics unavailable", String(error), "risk");
@@ -894,6 +977,8 @@ export function mountAnalytics(root: HTMLElement): AnalyticsHandle {
     setProject(_projectId, projectPath): void {
       if (path === projectPath && bundle) return;
       path = projectPath;
+      localSource = sourceFor(path);
+      setup = null;
       bundle = null;
       clientSavedAt = null;
       preset = "retention_wall";

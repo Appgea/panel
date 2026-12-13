@@ -818,12 +818,28 @@ export function mountHome(host: HTMLElement, events: HomeEvents): HomeHandle {
   const idForApp = (app: string): string | undefined =>
     appToId.get(app) ?? appToId.get(app.toLowerCase());
 
+  let localBoard = false;
+  try { localBoard = localStorage.getItem("analytics.board") === "appgea"; }
+  catch { console.warn("Analytics board preference unavailable"); }
+  let boardRequest = 0;
   const buildBoard = (): HTMLElement => {
     const section = make("section", "home-board");
     const label = make("label", "home-label");
     label.textContent = "Analytics — Kill / Keep";
     boardBody = make("div", "home-board-body");
-    section.append(label, boardBody);
+    const source = document.createElement("select");
+    source.setAttribute("aria-label", "Portfolio analytics source");
+    source.className = "an-source";
+    source.append(new Option("Google Analytics", "ga4"), new Option("Appgea", "appgea"));
+    source.value = localBoard ? "appgea" : "ga4";
+    source.onchange = () => {
+      localBoard = source.value === "appgea";
+      try { localStorage.setItem("analytics.board", source.value); }
+      catch { console.warn("Analytics board preference is temporary"); }
+      boardNote("Reading analytics…", "");
+      loadBoard();
+    };
+    section.append(label, source, boardBody);
     boardNote("Reading analytics…", "");
     return section;
   };
@@ -831,10 +847,11 @@ export function mountHome(host: HTMLElement, events: HomeEvents): HomeHandle {
   // Fetched once per open(). It shells out to Python and is cached 15 min server-side, so a
   // status poll (sync) must never drag it along — that is why it is not in sync().
   const loadBoard = (): void => {
-    void moduleGet<Portfolio>("/m/analytics/portfolio?days=28")
-      .then((p) => { if (openState) paintBoard(p); })
+    const ticket = ++boardRequest;
+    void moduleGet<Portfolio>("/m/analytics/portfolio?days=28" + (localBoard ? "&source=appgea" : ""))
+      .then((p) => { if (openState && ticket === boardRequest) paintBoard(p); })
       .catch((error) => {
-        if (!openState) return;
+        if (!openState || ticket !== boardRequest) return;
         const message = String(error);
         boardNote(/412|service account|no credential/i.test(message) ? "Analytics not set up" : "Analytics unavailable",
           /412|service account|no credential/i.test(message)

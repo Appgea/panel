@@ -36,7 +36,12 @@
 }
 .an-head-copy small, .an-setup-copy small { color: var(--an); font-size: var(--text-xs); font-weight: 750; letter-spacing: .16em; }
 .an-head-copy h2 { margin: 3px 0 0; color: var(--ink); font-size: 23px; letter-spacing: -.025em; }
-.an-head-tools { display: flex; align-items: center; gap: 8px; }
+.an-source, .an-events input, .an-events button { border: 1px solid var(--line); background: var(--bg-sunken); color: var(--ink); padding: 6px 9px; border-radius: 7px; min-width: 0; font-size: var(--text-xs); }
+.an-events, .an-live { font-size: var(--text-xs); color: var(--ink-dim); padding: 10px 0; overflow-wrap: anywhere; }
+.an-events summary { cursor: pointer; color: var(--ink); font-weight: 650; }
+.an-events form { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.an-events button { color: var(--accent); }
+.an-head-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .an-freshness {
   color: var(--ok); font-size: var(--text-xs); font-weight: 650; letter-spacing: .02em; white-space: nowrap;
   padding: 5px 8px; border: 1px solid color-mix(in oklab, var(--ok) 22%, var(--line-soft));
@@ -48,6 +53,7 @@
 .an-refresh { color: var(--ink); background: var(--bg-raised); border: 1px solid var(--line); border-radius: 8px; padding: 6px 11px; cursor: pointer; }
 .an-refresh:hover { border-color: color-mix(in oklab, var(--an) 55%, var(--line)); }
 
+.an-body > * { flex-shrink: 0; }
 .an-body {
   display: flex; flex: 1 1 0; min-height: 0; flex-direction: column; gap: 16px;
   padding: 20px clamp(18px, 3vw, 36px) clamp(18px, 3vw, 36px);
