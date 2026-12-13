@@ -116,7 +116,7 @@ def tiktok_prep(t):
     ls = t.lines()
     for a, b in zip(ls, ls[1:]):
         m = re.match(r'\[(\d+)\] button ""$', b)
-        if 'Back to TikTok' in a and m:
+        if re.search(r"Back to TikTok|TikTok'a geri dön", a) and m:  # Turkish UI in Breeze (2026-12-13)
             t._do('click', el=int(m.group(1)))
             time.sleep(1.5)
             break
@@ -206,8 +206,8 @@ def youtube(t, j, publish, accounts):
 
 def tiktok(t, j, publish, accounts):
     tiktok_prep(t)  # the lock needs the account on the page before any upload
-    t.upload(r'input:file .*accept=video', j['video'])
-    t.find(r'"Replace"', wait=900, enabled=False)  # upload finished
+    t.upload(r'input:file .*accept=(video|\.mp4)', j['video'])
+    t.find(r'"(Replace|Değiştir)"', wait=900, enabled=False)  # upload finished
     tiktok_prep(t)
     cap = j['caption']
     for _ in range(3):  # the editor resets once the upload completes; retype until it sticks
@@ -306,7 +306,7 @@ RECIPES = {'youtube': youtube, 'tiktok': tiktok, 'facebook': facebook, 'instagra
 
 FIRST = {  # what each platform must show right after open + verify; `post --check` looks for it
     'youtube': r'"(Upload videos|Video yükle)"',
-    'tiktok': r'input:file .*accept=video',
+    'tiktok': r'input:file .*accept=(video|\.mp4)',  # 2026-12: TikTok lists extensions
     'facebook': r'"(Gönderi oluştur|Create post)"',
     'instagram': r'"(New post|Create|Yeni gönderi|Oluştur)"',
     'x': r'input:file .*video/mp4',
