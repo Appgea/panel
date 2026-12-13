@@ -27,14 +27,9 @@ It answers only the extension and programs on this PC; web pages are refused.
 
 ## Breeze, on the Windows PC
 
-The owner posts from Breeze, the WebView2 browser at `%LOCALAPPDATA%\Breeze`. It takes no extensions, so
-`breeze.py` drives it over DevTools with the same commands, page code and guards, and `recipes.py` runs unchanged.
-
-1. Close Breeze, then `python breeze.py launch`. It starts Breeze with a DevTools port on 127.0.0.1:9333.
-2. Open any site in that window. The port opens with the first page.
-3. `python breeze.py post <deploy.json> --check`, then `post` without `--publish` to fill and review, then publish.
-
-Each platform opens in its own Breeze popup, laid out at 1400px. Shots land in `.state/shots`.
+The owner posts from Breeze, the WebView2 browser at `%LOCALAPPDATA%\Breeze`. Videos do not go through this
+tool there: `vk publish <dir> --to all --public` posts all five through Breeze. `breeze-agent` in
+`~/.appgeapanel/browser` serves Breeze as the `web` profile `breeze`.
 
 ## Wiring a harness
 
