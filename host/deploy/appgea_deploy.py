@@ -278,8 +278,12 @@ if __name__ == '__main__':
     for st in (sys.stdin, sys.stdout):
         st.reconfigure(encoding='utf-8')  # MCP is UTF-8; Windows consoles default to a code page
     if a[0] == 'serve':
+        # On Windows SO_REUSEADDR lets a second relay bind the same port: `post` starts one per platform thread,
+        # and the extension and the commands then reach different relays (2026-12-13, five relays, no answer).
+        ThreadingHTTPServer.allow_reuse_address = os.name != 'nt'
+        server = ThreadingHTTPServer(('127.0.0.1', PORT), H)
         print(f'Appgea Deploy relay on http://127.0.0.1:{PORT}', flush=True)
-        ThreadingHTTPServer(('127.0.0.1', PORT), H).serve_forever()
+        server.serve_forever()
     elif a[0] == 'mcp':
         mcp()
     elif a[0] == 'post':
