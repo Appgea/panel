@@ -33,6 +33,7 @@ shipped=()
 skipped=()
 for manifest in "$SRC"/modules/*/module.json; do
   name="$(basename "$(dirname "$manifest")")"
+  if [[ "$name" == fleet && "${PANEL_SERVICE:-monitor}" != monitor ]]; then continue; fi
   visibility="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("visibility",""))' "$manifest")"
   ship="$(python3 -c 'import json,sys; print(str(json.load(open(sys.argv[1])).get("ship",True)).lower())' "$manifest")"
   if [[ "$ship" == "false" ]]; then

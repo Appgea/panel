@@ -886,6 +886,7 @@ async fn ops_map() -> Result<ops_map::OpsMap, String> {
 
 #[tauri::command]
 async fn live_world(state: State<'_, DesktopState>) -> Result<live::World, String> {
+    require_monitor()?;
     let mut hosted: HashMap<String, String> = state
         .ingress
         .conversations()
@@ -904,6 +905,7 @@ async fn live_world(state: State<'_, DesktopState>) -> Result<live::World, Strin
 
 #[tauri::command]
 async fn live_stop(pid: u32) -> Result<(), String> {
+    require_monitor()?;
     off_main(move || {
         if !live::stoppable(pid) {
             return Err(format!("{pid} is not an agent or a job Live shows"));
@@ -1260,14 +1262,19 @@ fn queue_links(app: &AppHandle, urls: impl IntoIterator<Item = String>) {
     let _ = app.emit(LINK_EVENT, ());
 }
 
-fn pending_links_file() -> PathBuf {
-    paths::user_root().join("pending-links")
+fn channel_file(name: &str) -> PathBuf {
+    let root = paths::user_root();
+    match service() {
+        "monitor" => root.join(format!("fleet-{name}")),
+        "portfolio" => root.join(format!("projects-{name}")),
+        _ => root.join(name),
+    }
 }
 
 #[tauri::command]
 fn take_links() -> Vec<String> {
     let mut links = std::mem::take(&mut *PENDING_LINKS.lock().unwrap());
-    let file = pending_links_file();
+    let file = channel_file("pending-links");
     if let Ok(text) = std::fs::read_to_string(&file) {
         let _ = std::fs::remove_file(&file);
         let kept = text.lines().map(str::trim).filter(|url| url.starts_with("appgeapanel:"));
@@ -1458,6 +1465,17 @@ struct RestoredSession {
 struct RestoredWall {
     saved_at: u64,
     sessions: Vec<RestoredSession>,
+}
+
+fn service() -> &'static str {
+    option_env!("PANEL_SERVICE").unwrap_or("combined")
+}
+
+fn require_monitor() -> Result<(), String> {
+    match service() {
+        "monitor" | "combined" => Ok(()),
+        _ => Err("Open Appgea Fleet".into()),
+    }
 }
 
 fn wall_path(app: &AppHandle) -> Option<PathBuf> {
@@ -1910,6 +1928,7 @@ fn watch_fleet(app: AppHandle) {
 
 #[tauri::command]
 async fn open_fleet_unit(app: AppHandle, name: String) -> Result<Session, String> {
+    require_monitor()?;
     off_main(move || {
         let live = fleet_tabs::live_sessions(&fleet_tabs::socket());
         let run = fleet_tabs::running(&fleet_tabs::units_json(), &live)
@@ -3913,6 +3932,11 @@ fn main() {
             });
         })
         .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                if let Some(title) = &app.config().product_name {
+                    window.set_title(title)?;
+                }
+            }
             if let Ok(resource_dir) = app.path().resource_dir() {
                 let bundled = resource_dir.join("host");
                 if bundled.is_dir() {
@@ -3932,10 +3956,7 @@ fn main() {
             for project in all_projects().into_iter().filter(|project| project.exists) {
                 ingress.register_project(&project.id, &project.path);
             }
-            let _ = std::fs::write(
-                paths::user_root().join("ingress-port"),
-                ingress.port().to_string(),
-            );
+            let _ = std::fs::write(channel_file("ingress-port"), ingress.port().to_string());
             app.manage(DesktopState {
                 terminals: Mutex::new(TerminalManager::default()),
                 debugger: Arc::new(debug::DebugManager::default()),
@@ -3949,9 +3970,13 @@ fn main() {
                 made: made::MadeWatch::default(),
             });
             watch_portfolio(app.handle().clone());
-            watch_sprints(app.handle().clone());
-            watch_ops(app.handle().clone());
-            watch_fleet(app.handle().clone());
+            if matches!(service(), "portfolio" | "combined") {
+                watch_sprints(app.handle().clone());
+                watch_ops(app.handle().clone());
+            }
+            if require_monitor().is_ok() {
+                watch_fleet(app.handle().clone());
+            }
             #[cfg(any(windows, target_os = "linux"))]
             let _ = app.deep_link().register_all();
             let links = app.handle().clone();
@@ -4101,7 +4126,11 @@ fn main() {
                 if guard_shutdown(app) {
                     api.prevent_exit();
                 } else {
-                    let _ = std::fs::remove_file(paths::user_root().join("ingress-port"));
+                    let port = channel_file("ingress-port");
+                    let ours = app.state::<DesktopState>().ingress.port().to_string();
+                    if std::fs::read_to_string(&port).ok().as_ref() == Some(&ours) {
+                        let _ = std::fs::remove_file(port);
+                    }
                 }
             }
             _ => {}

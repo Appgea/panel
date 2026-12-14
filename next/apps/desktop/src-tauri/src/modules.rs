@@ -149,7 +149,9 @@ pub fn load(panel_home: &Path) -> Vec<Manifest> {
     installed.extend(required_extension_names());
     cached_discover(panel_home)
         .into_iter()
-        .filter(|manifest| installed.contains(&manifest.name))
+        .filter(|manifest| manifest.name != "fleet" || crate::require_monitor().is_ok())
+        .filter(|manifest| installed.contains(&manifest.name)
+            || (crate::service() == "monitor" && matches!(manifest.name.as_str(), "fleet" | "scout")))
         .collect()
 }
 
@@ -258,6 +260,7 @@ pub fn catalog(panel_home: &Path) -> Vec<CatalogEntry> {
     let user_root = crate::paths::user_modules_dir();
     discover(panel_home)
         .into_iter()
+        .filter(|manifest| manifest.name != "fleet" || crate::require_monitor().is_ok())
         .filter_map(|manifest| {
             let raw = std::fs::read_to_string(manifest.root.join("module.json")).ok()?;
             let json: Value = serde_json::from_str(&raw).ok()?;

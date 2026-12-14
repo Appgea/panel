@@ -39,7 +39,15 @@ cat > "$work/forward.sh" <<'SH'
 url="$1"
 case "$url" in appgeapanel:*) ;; *) exit 0 ;; esac
 root="${PANEL_USER_HOME:-$HOME/.appgeapanel}"
-port="$(cat "$root/ingress-port" 2>/dev/null || true)"
+prefix=
+bundle=com.appgea.panel
+case "$url" in
+  appgeapanel://live|appgeapanel://fleet|appgeapanel://live/*|appgeapanel://fleet/*)
+    prefix=fleet-; bundle=com.appgea.fleet ;;
+  appgeapanel://project/*|appgeapanel://home|appgeapanel://review*|appgeapanel://open/*|appgeapanel://support*)
+    prefix=projects-; bundle=com.appgea.projects ;;
+esac
+port="$(cat "$root/${prefix}ingress-port" 2>/dev/null || true)"
 # JSON-escape the two characters that could break the string; a URL carries no control bytes.
 body="$(printf '%s' "$url" | sed 's/\\/\\\\/g; s/"/\\"/g')"
 if [ -n "$port" ] && curl -fsS -m 3 -H 'Content-Type: application/json' \
@@ -47,8 +55,8 @@ if [ -n "$port" ] && curl -fsS -m 3 -H 'Content-Type: application/json' \
   exit 0
 fi
 mkdir -p "$root"
-printf '%s\n' "$url" >> "$root/pending-links"
-open -b com.appgea.panel 2>/dev/null || true
+printf '%s\n' "$url" >> "$root/${prefix}pending-links"
+open -b "$bundle" 2>/dev/null || true
 SH
 
 mkdir -p "$DEST"

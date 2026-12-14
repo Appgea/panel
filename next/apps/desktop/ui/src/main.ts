@@ -39,7 +39,7 @@ import { mountAskTray, type AskTrayHandle } from "./features/ask_tray";
 import type { NotebookHandle } from "./features/notebook";
 import type { SupportHandle } from "./features/support";
 import { mountReview } from "./features/review";
-import { mountLive, type LiveHandle, type LiveWorld } from "./features/live";
+import type { LiveHandle, LiveWorld } from "./features/live";
 import { mountForYou, type ForYouHandle } from "./features/foryou";
 import type { BoardFeed } from "./features/live_cards";
 import { fetchHistory, mountHistory, sinceSeen, type HistoryHandle, type HistorySession } from "./features/history";
@@ -131,6 +131,30 @@ type ProjectState = {
   activeSession: string | null;
   lastActive: number;
 };
+
+const service = import.meta.env.VITE_PANEL_SERVICE ?? "combined";
+const combined = service === "combined";
+const sessions = combined || service === "sessions";
+const portfolio = combined || service === "portfolio";
+const monitor = combined || service === "monitor";
+const sections = new Set((import.meta.env.VITE_PANEL_SECTIONS ?? "workspaceNav").split(" "));
+
+function configureProduct(): void {
+  if (combined) return;
+  const title = import.meta.env.VITE_PANEL_LABEL ?? "Panel";
+  document.querySelector(".brand b")!.textContent = title;
+  document.title = "Appgea " + title;
+  document.querySelector(".panel-boot-name b")?.replaceChildren(title);
+  el("panelBootMessage").textContent = "Opening " + title + "…";
+  document.body.dataset.service = service;
+  for (const id of ["homeNav", "workspaceNav", "projectsSection", "forYouButton", "liveButton",
+    "fleetButton", "opsMapButton", "skillsButton", "notebookButton"]) {
+    if (!sections.has(id)) el(id).classList.add("outside-product");
+  }
+  for (const nav of ["chatNav", "planNav"]) {
+    if (!el(nav).querySelector("button:not(.outside-product)")) el(nav).classList.add("outside-product");
+  }
+}
 
 const states = new Map<string, ProjectState>();
 let active: string | null = null;
@@ -1001,6 +1025,8 @@ function showTerminals(at?: number): void {
 }
 
 function showHome(): void {
+  if (monitor && !combined) return moduleInstalled("fleet") ? showFleet() : showLive();
+  if (!portfolio) return showTerminals(TAB_WALL);
   dropSettings();
   dropChat();
   dropNotebook();
@@ -1123,6 +1149,7 @@ function dropOpsMap(): void {
 }
 
 function showFleet(): void {
+  if (!monitor) return;
   dropHistory();
   dropSettings();
   dropChat();
@@ -1312,6 +1339,7 @@ function dropReview(): void {
 }
 
 function showLive(): void {
+  if (!monitor) return;
   dropSupport();
   dropReview();
   dropHistory();
@@ -1653,6 +1681,10 @@ function toggleRuns(): void {
 }
 
 function leaveWorkspace(): void {
+  if (service === "sessions") {
+    showTerminals(runnerActive ? TAB_WALL : TAB_RUNS);
+    return;
+  }
   const id = focusedProjectId();
   if (id) void select(id);
   else exitTerminals();
@@ -1833,8 +1865,8 @@ function jumpToSession(projectId: string, sessionId: string): void {
     chat.show();
     return;
   }
-  if (projectId === MAIN_ID) {
-    showTerminals();
+  if (projectId === MAIN_ID || service === "sessions") {
+    showTerminals(TAB_WALL);
     terminals.reveal(sessionId);
     return;
   }
@@ -2438,6 +2470,12 @@ function projectNames(): Map<string, string> {
 }
 
 function paintProjects(): void {
+  if (!portfolio) {
+    if (terminalsActive) terminals.sync(wallProjects());
+    if (runnerActive) runner.sync(runnerProjects());
+    signalAttention();
+    return;
+  }
   if (paintSoonTimer) {
     window.clearTimeout(paintSoonTimer);
     paintSoonTimer = 0;
@@ -2900,7 +2938,7 @@ async function refreshProjectSurfaces(): Promise<void> {
 }
 
 function defaultTab(project: Project): Tab {
-  if (project.role !== "collection") return "terminals";
+  if (project.role !== "collection") return service === "portfolio" ? "dash" : "terminals";
   return (
     TABS.find((entry) => {
       const extension = entry.extension;
@@ -3475,6 +3513,7 @@ function adoptWall(wall: Wall, forked: boolean): void {
 }
 
 async function boot(): Promise<void> {
+  configureProduct();
   mountModuleRailControls();
   dashboard = mountDashboard(dashPane, (door) => setTab(door), {
     runWithAgent,
@@ -3568,7 +3607,7 @@ async function boot(): Promise<void> {
     jumpToSession(session.project, session.id);
     return true;
   };
-  live = mountLive(el("liveScreen"), {
+  if (monitor) live = (await import("./features/live")).mountLive(el("liveScreen"), {
     world: liveWorld,
     board: liveBoard,
     openUrl: openLink,
@@ -3878,7 +3917,7 @@ async function boot(): Promise<void> {
         event.stopImmediatePropagation();
         return;
       }
-      if (!matchesShortcut(event, "Meta+Shift+KeyC", "Ctrl+Alt+KeyC")) return;
+      if (!portfolio || !matchesShortcut(event, "Meta+Shift+KeyC", "Ctrl+Alt+KeyC")) return;
       showForYou();
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -3890,7 +3929,7 @@ async function boot(): Promise<void> {
     "keydown",
     (event) => {
       if (event.repeat || isRecording() || isLightboxOpen()) return;
-      if (!chordMatches(event, "app.notebook")) return;
+      if (!portfolio || !chordMatches(event, "app.notebook")) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       showNotebook();
@@ -3902,7 +3941,7 @@ async function boot(): Promise<void> {
     "keydown",
     (event) => {
       if (isRecording() || isLightboxOpen()) return;
-      if (event.repeat || !/^Digit[1-9]$/.test(event.code)) return;
+      if ((!sessions && offProject()) || event.repeat || !/^Digit[1-9]$/.test(event.code)) return;
       if (!matchesShortcut(event, `Meta+${event.code}`)) return;
       const at = Number(event.code.slice(5)) - 1;
       if (terminalsActive) {
@@ -3939,11 +3978,11 @@ async function boot(): Promise<void> {
         event.stopImmediatePropagation();
         act();
       };
-      if (chordMatches(event, "app.wall")) return go(toggleWall);
-      if (chordMatches(event, "app.runs")) return go(toggleRuns);
-      if (chordMatches(event, "app.work")) return go(() => void goSection("files"));
-      if (chordMatches(event, "app.git")) return go(() => void goSection("git"));
-      if (chordMatches(event, "app.dash")) return go(() => void goSection("dash"));
+      if (sessions && chordMatches(event, "app.wall")) return go(toggleWall);
+      if (sessions && chordMatches(event, "app.runs")) return go(toggleRuns);
+      if (portfolio && chordMatches(event, "app.work")) return go(() => void goSection("files"));
+      if (portfolio && chordMatches(event, "app.git")) return go(() => void goSection("git"));
+      if (portfolio && chordMatches(event, "app.dash")) return go(() => void goSection("dash"));
       if (chordMatches(event, "term.waiting")) return go(goWaiting);
       if (offProject() || !active) return;
       if (chordMatches(event, "tab.next")) return go(() => stepRail(1));
@@ -4073,8 +4112,8 @@ async function boot(): Promise<void> {
   groups = loadedGroups;
   for (const project of list) states.set(project.id, makeState(project));
   if (manager && !states.has(CPO_ID)) states.set(CPO_ID, makeState({ ...manager, name: "Manager" }));
-  pulse.refreshPortfolio(projectNames());
-  await restoreWall();
+  if (portfolio) pulse.refreshPortfolio(projectNames());
+  if (sessions) await restoreWall();
   paintProjects();
   const single = context.single_project
     ? list.find((project) => project.id === context.single_project) ?? list[0]
@@ -4085,7 +4124,7 @@ async function boot(): Promise<void> {
     showHome();
   }
 
-  void loadKeptPosts().catch((error: unknown) => console.warn("[panel] inbox load", error));
+  if (portfolio) void loadKeptPosts().catch((error: unknown) => console.warn("[panel] inbox load", error));
   await Promise.all([
     listen<ProjectEvent>("panel-agent-event", ({ payload }) => onEvent(payload)),
     listen<Wall["sessions"][number]>("panel-session-opened", ({ payload }) => {
@@ -4099,8 +4138,8 @@ async function boot(): Promise<void> {
     listen("panel-link", takeAppLinks),
   ]);
   takeAppLinks();
-  refreshHistorySignals();
-  window.setInterval(() => {
+  if (portfolio) refreshHistorySignals();
+  if (portfolio) window.setInterval(() => {
     if (homeActive && !document.hidden) refreshHistorySignals();
   }, 3 * 60_000);
   void refreshMemory();
@@ -4119,7 +4158,7 @@ async function boot(): Promise<void> {
     "keydown",
     (event) => {
       if (isRecording() || isLightboxOpen() || event.repeat) return;
-      if (!chordMatches(event, "project.jump")) return;
+      if (!portfolio || !chordMatches(event, "project.jump")) return;
       const digit = digitOf(event);
       const id = digit ? jumpTargets()[digit - 1] : undefined;
       if (!id) return;
@@ -4427,7 +4466,7 @@ async function refreshPortfolio(): Promise<void> {
     if (!live.has(id) && id !== active && !offPortfolio(id)) states.delete(id);
   }
   await refreshMainFolder();
-  pulse.refreshPortfolio(projectNames());
+  if (portfolio) pulse.refreshPortfolio(projectNames());
   paintProjects();
 }
 

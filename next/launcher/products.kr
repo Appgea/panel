@@ -1,0 +1,17 @@
+#!/usr/bin/env -S kural run
+
+fn profile(product: Text) -> Text
+  if product == "panel"
+    return "Panel|com.appgea.panel|workspaceNav|sessions"
+  if product == "projects"
+    return "Projects|com.appgea.projects|homeNav projectsSection forYouButton notebookButton opsMapButton skillsButton|portfolio"
+  if product == "fleet"
+    return "Fleet|com.appgea.fleet|liveButton fleetButton|monitor"
+  return ""
+
+fn main() -> () ! Text uses env, io
+  let product = first(args()) else fail "Choose panel, projects or fleet"
+  let result = profile(product)
+  if result == ""
+    fail "Unknown product"
+  print(result)

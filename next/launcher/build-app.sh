@@ -11,7 +11,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="${1:-$HOME/Desktop}"
-APP="$DEST/Appgea Panel.app"
+product="${PANEL_PRODUCT:-panel}"
+profile="$(kural run "$ROOT/launcher/products.kr" "$product")"
+IFS='|' read -r label identifier sections service <<< "$profile"
+[[ -n "$service" ]] || exit 1
+export VITE_PANEL_LABEL="$label" VITE_PANEL_SECTIONS="$sections" PANEL_SERVICE="$service"
+export VITE_PANEL_SERVICE="$service"
+APP="$DEST/Appgea $label.app"
 
 build_args=(--bundles app)
 
@@ -23,9 +29,10 @@ build_args=(--bundles app)
 
 cd "$ROOT/apps/desktop/src-tauri"
 
-cargo tauri build "${build_args[@]}" -- --locked
+config=$(printf '{"productName":"Appgea %s","identifier":"%s"}' "$label" "$identifier")
+cargo tauri build "${build_args[@]}" --config "$config" -- --locked
 
-BUNDLE="$ROOT/target/release/bundle/macos/Appgea Panel.app"
+BUNDLE="$ROOT/target/release/bundle/macos/Appgea $label.app"
 if [[ ! -d "$BUNDLE" ]]; then
   echo "build finished but no bundle at: $BUNDLE" >&2
   exit 1
@@ -45,4 +52,4 @@ cp -R "$BUNDLE" "$APP"
 touch "$APP"
 echo "installed: $APP"
 # The app itself does not own appgeapanel:// on macOS; the handler does, for dev and installed alike.
-"$ROOT/launcher/make-link-handler.sh"
+if [[ "$product" == panel ]]; then "$ROOT/launcher/make-link-handler.sh"; fi

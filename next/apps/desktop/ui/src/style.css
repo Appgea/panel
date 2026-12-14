@@ -1821,3 +1821,7 @@ html.sidebar-compact .side-foot-right { flex-direction: column; gap: 8px; }
   font-family: ui-monospace, Menlo, monospace;
 }
 .panel-boot .error-note { justify-items: center; padding: 0; color: inherit; }
+
+/* Product navigation stays scoped when extension discovery updates hidden flags. */
+.sidebar .outside-product { display: none !important; }
+body:not([data-service="portfolio"]) .side-foot { margin-top: auto; }
