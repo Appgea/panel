@@ -282,7 +282,7 @@ pub fn bundle_id(root: &Path) -> Option<String> {
             return Some(id.to_string());
         }
     }
-    for dir in [root.to_path_buf(), root.join("ios")] {
+    for dir in [root.to_path_buf(), root.join("ios"), root.join("app/ios"), root.join("ios-native")] {
         for project in std::fs::read_dir(&dir)
             .ok()
             .into_iter()
@@ -662,7 +662,7 @@ fn detect(root: &Path) -> Option<(&'static str, PathBuf, bool)> {
     // A standalone native project does not need an appgea manifest. Accept both the project root
     // and the conventional `ios/` subfolder; a spec alone is enough because XcodeGen creates the
     // Xcode container later in the run plan.
-    for dir in [root.to_path_buf(), root.join("ios")] {
+    for dir in [root.to_path_buf(), root.join("ios"), root.join("app/ios"), root.join("ios-native")] {
         let xcodegen = dir.join("project.yml").is_file() || dir.join("project.yaml").is_file();
         if xcodegen || has_xcode_container(&dir) {
             return Some(("native", dir, xcodegen));
@@ -1353,6 +1353,11 @@ fn native_device_script(udid: &str, xcodegen: bool) -> String {
     let device = shell_quote(udid);
     format!(
         r#"{preamble}DEVICE={device}
+INSTALLER="$HOME/.local/bin/iphone"
+if [ -x "$INSTALLER" ] && KEY=$("$INSTALLER" project "$PWD" "$SCHEME"); then
+  echo ">> building $SCHEME for device"
+  exec "$INSTALLER" --debug run "$KEY" --fresh --device "$DEVICE" --console
+fi
 DD="build/panel-device-$DEVICE-dd"
 echo ">> building $SCHEME for device"
 xcodebuild "${{FLAG[@]}}" -scheme "$SCHEME" -configuration Debug -sdk iphoneos -destination "id=$DEVICE" -derivedDataPath "$DD" build
