@@ -10,6 +10,7 @@
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
+    "@appgea/editor": "git+https://github.com/Appgea/common.git#703be4ba0b30fa0c83911a49e2d4d820f1232c25",
     "@codemirror/autocomplete": "^6.20.3",
     "@codemirror/commands": "^6.10.4",
     "@codemirror/lang-css": "^6.3.1",

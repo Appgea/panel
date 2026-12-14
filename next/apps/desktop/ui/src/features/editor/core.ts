@@ -107,6 +107,8 @@ import {
 import { IS_MAC } from "../keymap";
 import "./editor.css";
 
+import { flashField, lineNavigation } from "@appgea/editor/navigation";
+
 /* ------------------------------------------------------------- scroll spot */
 
 /**
@@ -126,25 +128,6 @@ function spotTop(view: EditorView, spot: ScrollSpot): number {
   const line = view.state.doc.line(Math.max(1, Math.min(spot.line, view.state.doc.lines)));
   return view.lineBlockAt(line.from).top + view.documentPadding.top + spot.offset;
 }
-
-/* ------------------------------------------------------------------- flash */
-
-/** A one-shot line highlight. Set on jump, cleared by the fade's own timeout. */
-const setFlash = StateEffect.define<number | null>();
-const flashDeco = Decoration.line({ class: "cm-flashLine" });
-
-const flashField = StateField.define<DecorationSet>({
-  create: () => Decoration.none,
-  update(deco, tr) {
-    let next = deco.map(tr.changes);
-    for (const effect of tr.effects) {
-      if (!effect.is(setFlash)) continue;
-      next = effect.value === null ? Decoration.none : Decoration.set([flashDeco.range(effect.value)]);
-    }
-    return next;
-  },
-  provide: (field) => EditorView.decorations.from(field),
-});
 
 /* ---------------------------------------------------------- execution line */
 
@@ -806,7 +789,7 @@ export function createCodeEditor(options: CodeEditorOptions): CodeEditor {
   };
   options.parent.addEventListener("wheel", onWheel, { passive: false });
 
-  let flashTimer = 0;
+  const navigation = lineNavigation(view, "firstContent");
   const outlineKeeperExtension = outlineKeeper(options.onOutline);
   const definitions = options.goToDefinition ? definitionLinks(options.goToDefinition) : [];
 
@@ -992,19 +975,7 @@ export function createCodeEditor(options: CodeEditorOptions): CodeEditor {
         selection: { anchor: head },
       });
     },
-    jumpTo(line) {
-      const doc = view.state.doc;
-      const target = doc.line(Math.max(1, Math.min(line, doc.lines)));
-      view.dispatch({
-        selection: { anchor: target.from + (target.text.search(/\S|$/) || 0) },
-        effects: [setFlash.of(target.from), EditorView.scrollIntoView(target.from, { y: "center" })],
-      });
-      view.focus();
-      window.clearTimeout(flashTimer);
-      flashTimer = window.setTimeout(() => {
-        view.dispatch({ effects: setFlash.of(null) });
-      }, 1100);
-    },
+    jumpTo: navigation.jumpTo,
     outline: () => view.state.facet(outlineSource)?.items(view.state) ?? [],
     refreshSymbols() {
       view.dispatch({ effects: refreshSymbols.of(null) });
@@ -1028,7 +999,7 @@ export function createCodeEditor(options: CodeEditorOptions): CodeEditor {
       });
     },
     destroy() {
-      window.clearTimeout(flashTimer);
+      navigation.cancel();
       closeChangePopover(view);
       options.parent.removeEventListener("wheel", onWheel);
       options.parent.classList.remove("panel-editor", "ui-still");
