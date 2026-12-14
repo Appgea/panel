@@ -422,7 +422,8 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
     }
   };
   let tabs: Tab[] = loadTabs();
-  let activeTab = 0;
+  const lastTabKey = "workspace.terminalTab";
+  let activeTab = Math.max(0,tabs.findIndex(tab => tab.id === localStorage.getItem(lastTabKey)));
   const currentTab = (): Tab => tabs[activeTab] ?? tabs[0];
   /** Which pinned tab is on screen, or null while a terminal tab is. While a pinned tab is up
    *  the wall and its bar stand down, and `activeTab` is remembered underneath so coming back
@@ -932,6 +933,7 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
   const switchTab = (index: number): void => {
     if (index === activeTab && activePinned === null) return;
     activeTab = index;
+    localStorage.setItem(lastTabKey,currentTab().id);
     activePinned = null;
     plusPicked = null;
     plusQuery = "";
@@ -3267,7 +3269,10 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
       host.hidden = false;
       if (at !== undefined && at >= 0 && at < stripCount()) {
         activePinned = at < pinnedCount() ? at : null;
-        if (at >= pinnedCount()) activeTab = at - pinnedCount();
+        if (at >= pinnedCount()) {
+          const remembered = tabs.findIndex(tab => tab.id === localStorage.getItem(lastTabKey));
+          activeTab = at === pinnedCount() && remembered >= 0 ? remembered : at - pinnedCount();
+        }
       }
       // Leaving the workspace tore the wall down (clear()), so this is a cold build — pick the
       // tab's remembered terminal back up, and the page it sits on, before anything is laid out.

@@ -42,9 +42,9 @@ root="${PANEL_USER_HOME:-$HOME/.appgeapanel}"
 prefix=
 bundle=com.appgea.panel
 case "$url" in
-  appgeapanel://live|appgeapanel://fleet|appgeapanel://live/*|appgeapanel://fleet/*)
+  appgeapanel://focus/monitor/*|appgeapanel://live|appgeapanel://fleet|appgeapanel://live/*|appgeapanel://fleet/*)
     prefix=fleet-; bundle=com.appgea.fleet ;;
-  appgeapanel://project/*|appgeapanel://home|appgeapanel://review*|appgeapanel://open/*|appgeapanel://support*)
+  appgeapanel://focus/portfolio/*|appgeapanel://project/*|appgeapanel://home|appgeapanel://review*|appgeapanel://open/*|appgeapanel://support*)
     prefix=projects-; bundle=com.appgea.projects ;;
 esac
 port="$(cat "$root/${prefix}ingress-port" 2>/dev/null || true)"

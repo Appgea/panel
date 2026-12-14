@@ -1825,3 +1825,20 @@ html.sidebar-compact .side-foot-right { flex-direction: column; gap: 8px; }
 /* Product navigation stays scoped when extension discovery updates hidden flags. */
 .sidebar .outside-product { display: none !important; }
 body:not([data-service="portfolio"]) .side-foot { margin-top: auto; }
+.workspace-search { flex:1; min-width:0; text-align:left; background:transparent; color:var(--ink-dim); font-size:12px; padding:6px; white-space:pre; }
+.workspace-search:hover { color:var(--ink); background:var(--line-soft); border-radius:6px; }
+.sidebar-compact .workspace-search { display:none; }
+.workspace-notices { position:fixed; bottom:22px; left:50%; transform:translateX(-50%); display:grid; gap:6px; z-index:99999; max-width:80vw; }
+.workspace-notices > div { background:var(--panel); color:var(--ink); box-shadow:0 6px 26px #0004; padding:11px 16px; border:1px solid var(--line); border-radius:10px; overflow-wrap:anywhere; }
+.workspace-notices button { background:transparent; margin-left:18px; font-weight:650; color:var(--ink); text-decoration:underline; }
+.workspace-money { padding:14px 18px; border:1px solid var(--line); border-radius:12px; color:var(--ink); background:var(--panel); }
+.workspace-money small { font-size:12px; color:var(--ink-dim); margin-left:12px; }
+.workspace-money > div { display:flex; gap:12px; overflow:auto; margin-top:10px; }
+.workspace-money[hidden] { display:none; }
+.workspace-money button { background:transparent; color:var(--ink); border:1px solid var(--line); padding:6px 10px; text-align:left; flex:none; border-radius:6px; }
+.workspace-money button:hover { background:var(--line-soft); }
+.workspace-money button small { display:block; margin:4px 0 0; }
+.workspace-money b { margin-left:10px; font-variant-numeric:tabular-nums; }
+.workspace-money .gain { color:var(--green); }
+.workspace-money .loss { color:var(--red); }
+.ib-btn[data-decisions][aria-pressed=true] { border-color:var(--accent); background:var(--accent-soft); color:var(--ink); }

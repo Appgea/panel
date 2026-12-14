@@ -1,4 +1,5 @@
 
+import { notice, rememberScroll, studio } from "./features/workspace";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -137,6 +138,35 @@ const combined = service === "combined";
 const sessions = combined || service === "sessions";
 const portfolio = combined || service === "portfolio";
 const monitor = combined || service === "monitor";
+const resumeKey = "workspace.resume." + service;
+const restoreScroll = rememberScroll("workspace.scroll." + service, () => offProject() ? "desk" : active ?? "desk");
+let previousSessions = "";
+let publishTimer = 0;
+function publishSessions(): void {
+  if (combined || publishTimer) return;
+  publishTimer = window.setTimeout(() => {
+    publishTimer = 0;
+    const rows = [...states.values()].flatMap(here => here.sessions
+      .filter(s => !exited.has(s.id) && s.kind !== "sim" && s.kind !== "task")
+      .map(s => [s.id, here.project.name, s.title,sessionPhase.get(s.id) === "ask" ? "Needs you" : s.kind]));
+    const next = JSON.stringify(rows);
+    if (next === previousSessions) return;
+    previousSessions = next;
+    void invoke("workspace_sessions",{rows}).catch(() => { previousSessions = ""; });
+  },180);
+}
+
+function rememberPlace(): void {
+  if (combined || settingsActive) return;
+  const screen = terminalsActive ? (runnerActive ? "runs" : "wall") :
+    homeActive ? "home" : liveActive ? "live" : fleetActive ? "fleet" :
+    forYouActive ? "inbox" : notebookActive ? "notes" : opsMapActive ? "ops" :
+    active && !offProject() ? "project" : null;
+  if (!screen) return;
+  const tab = active ? state(active)?.tab : null;
+  localStorage.setItem(resumeKey, JSON.stringify({screen, active, tab, at: Date.now()}));
+}
+
 const sections = new Set((import.meta.env.VITE_PANEL_SECTIONS ?? "workspaceNav").split(" "));
 
 function configureProduct(): void {
@@ -147,6 +177,19 @@ function configureProduct(): void {
   document.querySelector(".panel-boot-name b")?.replaceChildren(title);
   el("panelBootMessage").textContent = "Opening " + title + "…";
   document.body.dataset.service = service;
+  const button = document.createElement("button");
+  button.className = "workspace-search";
+  button.textContent = "Search   ⌘⇧P";
+  button.title = "Find projects, files, terminals and agents";
+  button.onclick = () => studio();
+  document.querySelector(".side-foot")!.prepend(button);
+  window.addEventListener("keydown",event => {
+    if (event.metaKey && event.shiftKey && !event.altKey && event.code === "KeyP") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) studio();
+    }
+  },true);
   for (const id of ["homeNav", "workspaceNav", "projectsSection", "forYouButton", "liveButton",
     "fleetButton", "opsMapButton", "skillsButton", "notebookButton"]) {
     if (!sections.has(id)) el(id).classList.add("outside-product");
@@ -177,6 +220,7 @@ const launchedAt = Date.now();
 const refused = new Map<string, number>();
 const RETRY_REFUSED = 15 * 60_000;
 function setPhase(sessionId: string, phase: "work" | "ask" | null): void {
+  publishSessions();
   if (phase !== "ask") askSince.delete(sessionId);
   else if (sessionPhase.get(sessionId) !== "ask") askSince.set(sessionId, Date.now());
   if (phase) sessionPhase.set(sessionId, phase);
@@ -877,9 +921,37 @@ async function closeSession(sessionId: string): Promise<void> {
   if (!session || closing.has(sessionId)) return;
 
   const liveAgent = !exited.has(sessionId) && isAgentKind(session.kind);
+  // Only delay closing idle shells. Never delay a requested stop of a live job.
+  if (session.kind === "shell" && !exited.has(sessionId) && !(await sessionBusy(sessionId))) {
+    if (closing.has(sessionId)) return;
+    closing.add(sessionId);
+    const index = here.sessions.indexOf(session);
+    here.sessions = here.sessions.filter(s => s.id !== sessionId);
+    if (active === here.project.id) showSessions();
+    paintProjects();
+    const restore = () => {
+      closing.delete(sessionId);
+      here.sessions.splice(index,0,session);
+      paintProjects();
+      jumpToSession(here.project.id,sessionId);
+    };
+    notice("Closed " + session.title,restore,async () => {
+      if (!exited.has(sessionId) && await sessionBusy(sessionId)) return restore();
+      try {
+        await invoke("stop_session",{session:sessionId});
+        deck.remove(sessionId);
+        exited.delete(sessionId);
+        touched.delete(sessionId);
+        memory.delete(sessionId);
+        setPhase(sessionId,null);
+        closing.delete(sessionId);
+      } catch { restore(); }
+    });
+    return;
+  }
   if (!exited.has(sessionId) && session.kind !== "fleet" && (liveAgent || (await sessionBusy(sessionId)))) {
     const note = liveAgent
-      ? "Its conversation and context are lost. This cannot be undone."
+      ? "The process will stop. Only saved conversations can resume."
       : "Its running process will be stopped.";
     const inPlace = deck.confirmClose(sessionId, {
       title: session.title,
@@ -898,7 +970,15 @@ async function closeSession(sessionId: string): Promise<void> {
 
   closing.add(sessionId);
   try {
+    const ticket = isAgentKind(session.kind)
+      ? await invoke<{id:string;cwd:string} | null>("resume_ticket",{session:sessionId}).catch(() => null) : null;
     await invoke("stop_session", { session: sessionId }).catch(() => undefined);
+    if (ticket) notice("Closed " + session.title, () => {
+      void openSessionFor(here.project.id,session.kind as SessionKind,ticket.cwd,ticket.id).then(reopened => {
+        if (reopened) jumpToSession(here.project.id,reopened.id);
+        else notice(lastStartError || "Conversation could not resume");
+      });
+    });
     here.sessions = here.sessions.filter((candidate) => candidate.id !== sessionId);
     exited.delete(sessionId);
     asleep.delete(sessionId);
@@ -1018,6 +1098,7 @@ function showTerminals(at?: number): void {
   el("terminalsScreen").hidden = false;
   deck.beginOverview(); // the deck stands down; the wall owns the panes
   terminals.open(wallProjects(), at);
+  restoreScroll(el("terminalsScreen"));
   void runner.refreshTargets();
   pushRunBar();
   paintNav();
@@ -1044,6 +1125,7 @@ function showHome(): void {
   el("homeScreen").hidden = false;
   if (projectFilter.value) projectFilter.value = "";
   home.open(homeProjects());
+  restoreScroll(el("homeScreen"));
   paintNav();
   paintProjects(); // no project row may stay lit while Home is the screen
 }
@@ -1207,7 +1289,7 @@ function showFleet(): void {
   fleetLoading = loading;
   void loading
     .then((handle) => {
-      if (fleetActive) handle.open();
+      if (fleetActive) { handle.open(); restoreScroll(screen); }
     })
     .catch((error: unknown) => {
       fleetLoading = null;
@@ -1356,6 +1438,7 @@ function showLive(): void {
   mainZone().hidden = true;
   el("liveScreen").hidden = false;
   live.open();
+  restoreScroll(el("liveScreen"));
   paintNav();
   paintProjects();
 }
@@ -1384,6 +1467,7 @@ function showForYou(): void {
   mainZone().hidden = true;
   el("forYouScreen").hidden = false;
   forYou.open();
+  restoreScroll(el("forYouScreen"));
   paintNav();
   paintProjects();
 }
@@ -1469,6 +1553,15 @@ async function openFullPath(target: FileTarget, reveal: boolean, near: string | 
 }
 
 function followAppLink(url: string): void {
+  const match = /^appgeapanel:\/\/focus\/(sessions|monitor|portfolio)\/([^/?#]+)$/.exec(url);
+  if (match && match[1] === service) {
+    let id: string;
+    try { id = decodeURIComponent(match[2]); } catch { return; }
+    const session = sessionById(id);
+    if (session && !exited.has(id)) jumpToSession(session.project,id);
+    else notice("This terminal has already closed.");
+    return;
+  }
   const link = parseAppLink(url);
   if (!link) {
     console.warn("[panel] ignored link", url);
@@ -1876,6 +1969,7 @@ function jumpToSession(projectId: string, sessionId: string): void {
 }
 
 function paintNav(): void {
+  rememberPlace();
   el("homeNav").classList.toggle("is-active", homeActive);
   el("homeButton").classList.toggle("is-on", homeActive);
   el("projectsSection").classList.toggle("home-up", homeActive);
@@ -1985,6 +2079,18 @@ let paintedOrder: string[] = [];
 let listHot = false;
 let dragging = false;
 let repaintQueued = false;
+
+function undoOrder(): void {
+  const order = manualOrder.slice(), pins = [...pinned], sort = sortMode;
+  notice("Project order changed",() => {
+    manualOrder = order;
+    pinned.clear();
+    pins.forEach(id => pinned.add(id));
+    sortMode = sort;
+    saveOrder();
+    paintProjects();
+  });
+}
 
 function saveOrder(): void {
   manualOrder = manualOrder.filter((id) => states.has(id));
@@ -2112,6 +2218,10 @@ async function fileUnder(here: ProjectState, group: string): Promise<void> {
   settle();
   try {
     await invoke("set_project_group", { project: branch.project.id, group });
+    const old = was.get(branch.project.id) ?? "";
+    notice("Moved " + branch.project.name, () => {
+      if (branch.project.group === group) void fileUnder(branch,old);
+    });
   } catch (error) {
     for (const candidate of affected) {
       candidate.project.group = was.get(candidate.project.id) ?? "";
@@ -2470,6 +2580,7 @@ function projectNames(): Map<string, string> {
 }
 
 function paintProjects(): void {
+  publishSessions();
   if (!portfolio) {
     if (terminalsActive) terminals.sync(wallProjects());
     if (runnerActive) runner.sync(runnerProjects());
@@ -2663,6 +2774,7 @@ function paintProjects(): void {
       pin.title = pinned.has(here.project.id) ? "Unpin" : "Pin to top";
       pin.addEventListener("click", (event) => {
         event.stopPropagation();
+        undoOrder();
         if (pinned.has(here.project.id)) pinned.delete(here.project.id);
         else pinned.add(here.project.id);
         saveOrder();
@@ -2826,6 +2938,7 @@ function beginRowDrag(event: PointerEvent, row: HTMLElement, canDrag: boolean): 
       const ids = rows.map((candidate) => candidate.dataset.projectId!);
       const [moved] = ids.splice(start, 1);
       ids.splice(target, 0, moved);
+      undoOrder();
       manualOrder = [...ids, ...manualOrder.filter((id) => !ids.includes(id))];
       saveOrder();
     }
@@ -3025,6 +3138,7 @@ async function setTab(tab: Tab): Promise<void> {
   if (here && !tabEnabled(here, tab)) tab = defaultTab(here.project);
   const previous = here?.tab;
   if (here) here.tab = tab;
+  rememberPlace();
   const loaded = loadTab(tab);
   const swap = () => {
     for (const entry of TABS) {
@@ -3673,6 +3787,7 @@ async function boot(): Promise<void> {
   el("terminalEmptyStart").addEventListener("click", () => el<HTMLButtonElement>("startAgent").click());
 
   home = mountHome(el("homeScreen"), {
+    openMoney: id => void select(id,"revenuecat"),
     openProject: (id, start) => openProjectFromHome(id, start),
     isExited: (sessionId) => exited.has(sessionId),
     projectGit: (id) =>
@@ -3755,6 +3870,7 @@ async function boot(): Promise<void> {
         show: () => {
           runnerActive = true;
           runner.open(runnerProjects());
+          restoreScroll(el("runScreen"));
           paintNav();
         },
         hide: () => {
@@ -4118,10 +4234,36 @@ async function boot(): Promise<void> {
   const single = context.single_project
     ? list.find((project) => project.id === context.single_project) ?? list[0]
     : undefined;
-  if (single) {
-    await select(single.id);
-  } else {
-    showHome();
+  const last = readStored<{screen?:string;active?:string;tab?:Tab}>(resumeKey,{});
+  if (single) await select(single.id);
+  else if (service === "portfolio" && last.screen === "project" && last.active && state(last.active)) {
+    await select(last.active, TABS.some(t => t.tab === last.tab) ? last.tab : "dash");
+  } else if (service === "portfolio" && last.screen === "inbox") showForYou();
+  else if (service === "portfolio" && last.screen === "notes") showNotebook();
+  else if (service === "portfolio" && last.screen === "ops") showOpsMap();
+  else if (service === "sessions" && last.screen === "runs") showTerminals(TAB_RUNS);
+  else if (service === "monitor" && last.screen === "live") showLive();
+  else showHome();
+  restoreScroll(projectList);
+  if (service === "portfolio") {
+    const undo = document.createElement("button");
+    undo.className = "ghost";
+    undo.title = "Return the most recently organized exports to the Desktop";
+    undo.hidden = true;
+    el("projectsSection").append(undo);
+    const organize = async (revert:boolean) => {
+      undo.disabled = true;
+      try {
+        const {changed,remaining} = await invoke<{changed:number;remaining:number}>("archive_exports",{undo:revert});
+        undo.hidden = !remaining;
+        undo.textContent = "Undo Desktop tidy · " + remaining;
+        if (revert) notice(remaining ? "Some files changed or their names are taken." : "Restored " + changed + " Desktop exports");
+        else if (changed) notice("Organized " + changed + " Desktop exports", () => void organize(true));
+      } catch(error) { notice(String(error)); }
+      finally { undo.disabled = false; }
+    };
+    undo.onclick = () => void organize(true);
+    void organize(false);
   }
 
   if (portfolio) void loadKeptPosts().catch((error: unknown) => console.warn("[panel] inbox load", error));
@@ -4264,6 +4406,7 @@ async function boot(): Promise<void> {
   });
 
   projectSort.addEventListener("click", () => {
+    undoOrder();
     sortMode =
       sortMode === "lanes" ? "manual" : sortMode === "manual" ? "recent" : sortMode === "recent" ? "name" : "lanes";
     saveOrder();

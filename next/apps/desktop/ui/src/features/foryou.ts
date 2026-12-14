@@ -81,6 +81,7 @@ export function mountForYou(root: HTMLElement, events: ForYouEvents): ForYouHand
           <h2>Inbox</h2>
           <p data-sum>Last 48 hours</p>
         </div>
+        <button class="ib-btn" type="button" data-decisions aria-pressed="false">Decisions only</button>
         <input class="ib-search" type="search" placeholder="Search" aria-label="Search the Inbox" data-search />
         <button class="ib-btn" type="button" data-read title="Mark everything as read">Mark Read</button>
       </header>
@@ -95,6 +96,16 @@ export function mountForYou(root: HTMLElement, events: ForYouEvents): ForYouHand
   const searchEl = q<HTMLInputElement>("[data-search]");
   const toastEl = q("[data-toast]");
 
+  const toggle = q<HTMLButtonElement>("[data-decisions]");
+  let quiet = localStorage.getItem("decisions-only") === "1";
+  toggle.setAttribute("aria-pressed", String(quiet));
+  toggle.onclick = () => {
+    quiet = !quiet;
+    localStorage.setItem("decisions-only",quiet ? "1" : "0");
+    toggle.setAttribute("aria-pressed",String(quiet));
+    land = "new";
+    paint();
+  };
   const seen = readSeen();
   let fresh = new Set<string>();
   let feed: Feed = { items: [], unread: 0 };
@@ -136,7 +147,7 @@ export function mountForYou(root: HTMLElement, events: ForYouEvents): ForYouHand
     { root: feedEl, rootMargin: "0px 0px -20% 0px" },
   );
   function seeOnScreen(): void {
-    if (!attentive()) return;
+    if (quiet || !attentive()) return;
     if (!feed.items.filter((item) => onScreen.has(item.id) && see(item)).length) return;
     writeSeen(seen);
     paintCounts();
@@ -314,6 +325,12 @@ export function mountForYou(root: HTMLElement, events: ForYouEvents): ForYouHand
 
   const haystack = new Map<string, string>();
   function matches(item: FeedItem): boolean {
+    if (quiet && ![item.post,...item.earlier].some(post => {
+      const p = post.payload;
+      const label = [p.kind,p.status,p.title,p.outcome,p.question].filter(Boolean).join(" ");
+      return Boolean(p.question || p.needsDecision || p.needs_decision || p.requires_approval)
+        || /\b(blocked|needs? (you|approval|input|a decision)|waiting for you|approval required|decision required)\b|\?\s*$/i.test(label);
+    })) return false;
     if (!query) return true;
     let text = haystack.get(item.id);
     if (text === undefined) {
@@ -396,7 +413,7 @@ export function mountForYou(root: HTMLElement, events: ForYouEvents): ForYouHand
     const node = rules.get("empty") ?? rules.set("empty", div("inbox-empty")).get("empty")!;
     const [title, text] = query
       ? ["Nothing matches", `No message mentions “${query}”.`]
-      : ["No messages", "Messages from your agents in the last 48 hours appear here."];
+      : quiet ? ["No decisions waiting", "Turn off Decisions only to see all reports."] : ["No messages", "Messages from your agents in the last 48 hours appear here."];
     node.replaceChildren(Object.assign(document.createElement("b"), { textContent: title }), Object.assign(document.createElement("p"), { textContent: text }));
     return node;
   }
@@ -408,7 +425,8 @@ export function mountForYou(root: HTMLElement, events: ForYouEvents): ForYouHand
       drawn = feed.unread;
       events.count(feed.unread);
     }
-    sumEl.textContent = feed.unread ? `${feed.unread} new · last 48 hours` : "Last 48 hours";
+    q("[data-read]").hidden = quiet;
+    sumEl.textContent = quiet ? "Decision requests · last 48 hours" : feed.unread ? `${feed.unread} new · last 48 hours` : "Last 48 hours";
   }
 
   function paint(): void {
@@ -432,6 +450,7 @@ export function mountForYou(root: HTMLElement, events: ForYouEvents): ForYouHand
   }
 
   q("[data-read]").addEventListener("click", () => {
+    if (quiet) return;
     seen[READ_KEY] = Date.now();
     writeSeen(seen);
     fresh = new Set();

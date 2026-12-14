@@ -38,6 +38,9 @@ if [[ ! -d "$BUNDLE" ]]; then
   exit 1
 fi
 
+art="$(mktemp -d)"
+swift "$ROOT/launcher/icons.swift" "$art"
+iconutil -c icns "$art/$product.iconset" -o "$BUNDLE/Contents/Resources/icon.icns"
 # Sign the assembled app after resources have been copied into it, or the resource seal stays
 # invalid. An ad-hoc signature changes with every build, so macOS privacy (TCC) forgets its
 # Desktop grant and asks again. A real identity keeps the grant across rebuilds. Ad-hoc stays

@@ -63,6 +63,7 @@ import { label as chordText } from "./keymap";
 import { icon } from "../icons";
 import { projectIconUrl } from "../project-assets";
 import "./runner.css";
+import { firstDiagnostic, studio } from "./workspace";
 
 export type RunnerProject = {
   id: string;
@@ -1115,6 +1116,12 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
         ),
       );
       if (hasLog) {
+        const diagnostic = firstDiagnostic(logText(last));
+        if (diagnostic && navigator.platform.startsWith("Mac")) {
+          const jump = actionButton("run-logbtn", "Open error", null, () => studio(p.id, diagnostic));
+          jump.title = diagnostic.file + ":" + diagnostic.line;
+          actions.append(jump);
+        }
         const output = actionButton("run-logbtn", "Output", "log", () => {
           if (openLogs.has(last)) openLogs.delete(last);
           else openLogs.add(last);

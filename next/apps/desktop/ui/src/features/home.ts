@@ -72,7 +72,9 @@ export type HomeProject = {
   attention: "needs" | "done" | null;
 };
 
+import { proceeds } from "./workspace";
 export type HomeEvents = {
+  openMoney?(id:string): void;
   /** Enter a project. `start` also opens a fresh claude agent once inside. */
   openProject(projectId: string, start?: boolean): void;
   isExited(sessionId: string): boolean;
@@ -889,7 +891,9 @@ export function mountHome(host: HTMLElement, events: HomeEvents): HomeHandle {
 
       const inner = make("div", "home-inner is-enter");
       const analytics = events.installed("analytics");
-      inner.append(buildHead(), buildAway(), buildProjects(projects), buildActivity());
+      inner.append(buildHead());
+      if (events.openMoney && events.installed("revenuecat")) inner.append(proceeds(events.openMoney));
+      inner.append(buildAway(), buildProjects(projects), buildActivity());
       if (analytics) inner.append(buildBoard());
       host.replaceChildren(inner);
       updateHead(projects);

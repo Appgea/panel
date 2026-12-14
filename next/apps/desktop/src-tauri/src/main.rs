@@ -28,6 +28,7 @@ mod skills;
 mod skill_sessions;
 mod sprints;
 mod targets;
+mod workspace;
 
 use panel_core::PanelEvent;
 use panel_ingress::{ChangeStep, EventSink, Ingress, ProjectEvent};
@@ -2029,6 +2030,15 @@ impl Lookup {
     }
 }
 
+#[tauri::command]
+async fn resume_ticket(state: State<'_, DesktopState>, session: String) -> Result<Option<Value>, String> {
+    let found = state.sessions.lock().unwrap().get(&session).cloned();
+    let Some(found) = found else { return Ok(None) };
+    let lookup = Lookup::of(&state, &found);
+    let Some(id) = off_main(move || Ok(lookup.run())).await? else { return Ok(None) };
+    Ok(history::resume_args(&found.kind, &id).map(|_| serde_json::json!({"id":id, "cwd":found.cwd})))
+}
+
 fn sleep_conversation(state: &DesktopState, session: &Session) -> Option<String> {
     Lookup::of(state, session).run()
 }
@@ -3989,6 +3999,11 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            resume_ticket,
+            workspace::open_studio,
+            workspace::workspace_sessions,
+            workspace::cached_proceeds,
+            workspace::archive_exports,
             open_fleet_unit,
             live_world,
             live_stop,
