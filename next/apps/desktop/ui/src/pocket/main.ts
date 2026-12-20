@@ -558,7 +558,8 @@ function reflow(term: Terminal): string {
   for (let index = 0; index < buffer.length; index++) {
     const line = buffer.getLine(index);
     if (!line) continue;
-    const content = line.translateToString(true);
+    const raw = line.translateToString(true);
+    const content = /^\s*[─━═-]{16,}\s*$/.test(raw) ? "─".repeat(16) : raw;
     if (line.isWrapped && lines.length) lines[lines.length - 1] += content;
     else lines.push(content);
   }
