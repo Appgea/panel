@@ -97,14 +97,22 @@ function engine(kind: string): string {
 }
 
 function oneLine(text: string, max: number): string {
-  const line = text.replace(/\s+/g, " ").trim();
+  const line = text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/^\s*(?:#{1,6}|[-*•]|\d+\.)\s+/gm, "")
+    .replace(/\*\*|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
 function sessionState(session: Session): { label: string; tone: string } {
   if (session.asking || session.status === "waiting") return { label: "Needs you", tone: "warn" };
   if (session.status === "thinking" || session.status === "working" || session.quietMs < 4000) return { label: "Working", tone: "ok" };
-  if (session.status === "done") return { label: `Done ${ago(session.quietMs)} ago`, tone: "dim" };
+  if (session.status === "done") {
+    const when = ago(session.quietMs);
+    return { label: when === "now" ? "Done just now" : `Done ${when} ago`, tone: "dim" };
+  }
   return { label: `Idle ${ago(session.quietMs)}`, tone: "dim" };
 }
 
