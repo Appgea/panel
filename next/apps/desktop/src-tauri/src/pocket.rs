@@ -103,7 +103,7 @@ fn handle(app: &AppHandle, owners: &[String], mut request: Request) {
         (Method::Get, ["state"]) => Ok(state(app)),
         (Method::Get, ["screen", id, from]) => screen(app, id, from.parse().unwrap_or(0)),
         (Method::Get, ["projects"]) => Ok(projects()),
-        (Method::Get, ["inbox"]) => inbox::newest(40).map(|messages| json!(messages.iter().map(report).collect::<Vec<_>>())),
+        (Method::Get, ["chat", id]) => chat(app, id),        (Method::Get, ["inbox"]) => inbox::newest(40).map(|messages| json!(messages.iter().map(report).collect::<Vec<_>>())),
         (Method::Get, ["media", id, index]) => {
             let _ = request.respond(media(id, index.parse().unwrap_or(usize::MAX)));
             return;
@@ -167,7 +167,7 @@ fn state(app: &AppHandle) -> Value {
                 let quiet_ms = terminals.size_and_quiet(&session.terminal_id).map_or(u64::MAX, |(_, _, quiet)| quiet);
                 let asking = asks.iter().any(|ask| ask["session"] == session.instance.as_str());
                 let hook = statuses.get(&session.instance).cloned().unwrap_or(Value::Null);
-                let said = words.get(&session.id).cloned().unwrap_or_default();
+                let said = words.get(&session.id).map(|said| (said.prompt.clone(), said.text.clone())).unwrap_or_default();
                 let place = match session.project.as_str() {
                     MAIN_ID | crate::CPO_ID => "Main folder".to_string(),
                     id => names.get(id).cloned().unwrap_or_else(|| id.to_string()),
@@ -192,13 +192,22 @@ fn state(app: &AppHandle) -> Value {
     json!({"sessions": sessions, "asks": asks, "pc": pc()})
 }
 
-type Words = std::collections::HashMap<String, (String, String)>;
+#[derive(Clone, Default)]
+struct Said {
+    prompt: String,
+    text: String,
+    messages: Vec<Value>,
+}
+
+type Words = std::collections::HashMap<String, Said>;
+
+const MESSAGES_KEPT: usize = 80;
 
 fn words(app: &AppHandle) -> Words {
     static CACHE: Mutex<Option<(Instant, Words)>> = Mutex::new(None);
     static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let cached = CACHE.lock().unwrap().clone();
-    let stale = cached.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(20));
+    let stale = cached.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(6));
     if stale && !BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
         let app = app.clone();
         std::thread::spawn(move || {
@@ -232,24 +241,30 @@ fn read_words(app: &AppHandle) -> Words {
                     Some((session.id, conversation, session.cwd))
                 })
                 .collect();
-            let said = crate::history::last_words(3, &crate::history_roots());
+            let said = crate::history::last_words(2, &crate::history_roots(), MESSAGES_KEPT);
             let folder = |path: &str| path.replace('\\', "/").trim_end_matches('/').to_lowercase();
             conversations
                 .into_iter()
                 .filter_map(|(id, conversation, cwd)| {
-                    let has_words = |summary: &&crate::history::Summary| !summary.last_prompt.is_empty() || !summary.last_text.is_empty();
-                    let exact = said.iter().find(|summary| summary.id == conversation).filter(has_words);
+                    let has_words = |found: &&(crate::history::Summary, Vec<crate::history::Text>)| !found.1.is_empty();
+                    let exact = said.iter().find(|found| found.0.id == conversation).filter(has_words);
                     let here = folder(&cwd.to_string_lossy());
                     let nearby = || {
                         said.iter()
                             .filter(has_words)
-                            .filter(|summary| folder(&summary.cwd) == here)
-                            .max_by(|a, b| a.ended_at.cmp(&b.ended_at))
+                            .filter(|found| folder(&found.0.cwd) == here)
+                            .max_by(|a, b| a.0.ended_at.cmp(&b.0.ended_at))
                     };
-                    let summary = exact.or_else(nearby)?;
-                    Some((id, (summary.last_prompt.clone(), summary.last_text.clone())))
+                    let (summary, texts) = exact.or_else(nearby)?;
+                    let messages = texts.iter().map(|text| json!({"at": text.at, "mine": text.mine, "text": text.text})).collect();
+                    Some((id, Said { prompt: summary.last_prompt.clone(), text: summary.last_text.clone(), messages }))
                 })
                 .collect()
+}
+
+fn chat(app: &AppHandle, id: &str) -> Result<Value, String> {
+    let messages = words(app).get(id).map(|said| said.messages.clone()).unwrap_or_default();
+    Ok(json!({"messages": messages}))
 }
 
 static PHONE_SIZED: Mutex<Option<std::collections::HashMap<String, (u16, u16, Instant)>>> = Mutex::new(None);

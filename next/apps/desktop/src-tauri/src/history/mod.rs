@@ -424,8 +424,15 @@ fn collect(days: u64, roots: &[(String, PathBuf)], texts: bool) -> (Vec<Found>, 
 
 /// Every conversation's last prompt and last reply over the last `days`, by its own id, inside
 /// projects or not.
-pub fn last_words(days: u64, roots: &[(String, PathBuf)]) -> Vec<Summary> {
-    collect(days, roots, false).0.into_iter().map(|found| found.summary).collect()
+pub(crate) fn last_words(days: u64, roots: &[(String, PathBuf)], keep: usize) -> Vec<(Summary, Vec<Text>)> {
+    collect(days, roots, true)
+        .0
+        .into_iter()
+        .map(|mut found| {
+            let cut = found.texts.len().saturating_sub(keep);
+            (found.summary, found.texts.split_off(cut))
+        })
+        .collect()
 }
 /// Sessions and their usage over the last `days`, newest first. `roots` maps project ids to
 /// their folders.

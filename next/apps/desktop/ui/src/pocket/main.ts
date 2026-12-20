@@ -29,8 +29,9 @@ type Report = {
   images: number;
   captions: (string | null)[] | null;
 };
+type Message = { at: string; mine: boolean; text: string };
 type Tail = { total: number; reset: boolean; data: string; cols: number; rows: number; quietMs: number };
-type Tab = "sessions" | "inbox" | "pc";
+type Tab = "home" | "inbox" | "pc";
 
 const ENGINE_NAMES: Record<string, string> = {
   claude: "Claude",
@@ -46,18 +47,21 @@ const ENGINE_NAMES: Record<string, string> = {
   shell: "Shell",
   task: "Task",
 };
+const NO_CHAT = new Set(["kosu", "shell", "task", "kimi", "glm"]);
 
 const root = document.getElementById("pocket")!;
-let tab: Tab = "sessions";
+let tab: Tab = "home";
 let state: State | null = null;
-let openSession: string | null = null;
-let stopFollow: (() => void) | null = null;
+let reports: Report[] = [];
+let reportsAt = 0;
+let inSession = false;
+let leaveSession: (() => void) | null = null;
 let problem = "";
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   props: { class?: string; text?: string; onclick?: () => void } = {},
-  ...children: (Node | string | null | false)[]
+  ...children: (Node | string | null | false | undefined)[]
 ): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   if (props.class) node.className = props.class;
@@ -92,9 +96,14 @@ function engine(kind: string): string {
   return ENGINE_NAMES[kind] ?? kind;
 }
 
+function oneLine(text: string, max: number): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
 function sessionState(session: Session): { label: string; tone: string } {
   if (session.asking || session.status === "waiting") return { label: "Needs you", tone: "warn" };
-  if (session.quietMs < 4000) return { label: "Working", tone: "ok" };
+  if (session.status === "thinking" || session.status === "working" || session.quietMs < 4000) return { label: "Working", tone: "ok" };
   if (session.status === "done") return { label: `Done ${ago(session.quietMs)} ago`, tone: "dim" };
   return { label: `Idle ${ago(session.quietMs)}`, tone: "dim" };
 }
@@ -112,26 +121,33 @@ async function refresh(): Promise<void> {
   } catch (error) {
     problem = (error as Error).message;
   }
-  if (!openSession) render();
+  if (Date.now() - reportsAt > 30000) {
+    reportsAt = Date.now();
+    reports = await api<Report[]>("inbox").catch(() => reports);
+  }
+  if (!inSession) render();
 }
 
 function render(): void {
-  if (openSession) return;
+  if (inSession) return;
+  const scrolled = root.querySelector<HTMLElement>(".scroll")?.scrollTop ?? 0;
   root.replaceChildren(header(), body(), tabs());
+  const main = root.querySelector<HTMLElement>(".scroll");
+  if (main) main.scrollTop = scrolled;
 }
 
 function header(): HTMLElement {
-  const titles: Record<Tab, string> = { sessions: "Sessions", inbox: "Inbox", pc: "PC" };
+  const titles: Record<Tab, string> = { home: "Panel", inbox: "Results", pc: "PC" };
   return el(
     "header",
     { class: "bar" },
     el("h1", { text: titles[tab] }),
-    tab === "sessions" ? el("button", { class: "primary small", text: "New", onclick: () => newSheet() }) : null,
+    tab === "home" ? el("button", { class: "primary small", text: "Hand off", onclick: () => handOff() }) : null,
   );
 }
 
 function tabs(): HTMLElement {
-  const asks = state?.asks.length ?? 0;
+  const waiting = (state?.asks.length ?? 0) + (state?.sessions.filter((s) => s.status === "waiting" && !s.asking).length ?? 0);
   const button = (name: Tab, label: string, badge = 0) =>
     el(
       "button",
@@ -139,13 +155,13 @@ function tabs(): HTMLElement {
       el("span", { text: label }),
       badge ? el("b", { text: String(badge) }) : null,
     );
-  return el("nav", { class: "tabs" }, button("sessions", "Sessions", asks), button("inbox", "Inbox"), button("pc", "PC"));
+  return el("nav", { class: "tabs" }, button("home", "Home", waiting), button("inbox", "Results"), button("pc", "PC"));
 }
 
 function switchTab(next: Tab): void {
   tab = next;
   render();
-  if (next === "inbox") void loadInbox();
+  root.querySelector<HTMLElement>(".scroll")?.scrollTo(0, 0);
 }
 
 function body(): HTMLElement {
@@ -155,52 +171,50 @@ function body(): HTMLElement {
     main.append(el("p", { class: "empty", text: "Reaching the PC…" }));
     return main;
   }
-  if (tab === "sessions") fillSessions(main, state);
+  if (tab === "home") fillHome(main, state);
+  if (tab === "inbox") fillResults(main, reports);
   if (tab === "pc") fillPc(main, state);
-  if (tab === "inbox") main.append(el("div", { class: "inbox" }, el("p", { class: "empty", text: "Loading reports…" })));
   return main;
 }
 
-function fillSessions(main: HTMLElement, current: State): void {
-  for (const ask of current.asks) main.append(askCard(ask, current));
-  if (!current.sessions.length) {
-    main.append(el("p", { class: "empty", text: "No sessions are open in Panel. Tap New to start one." }));
-    return;
-  }
-  const order = [...current.sessions].sort((a, b) => rank(a) - rank(b) || a.quietMs - b.quietMs);
-  for (const session of order) {
-    const { label, tone } = sessionState(session);
+function section(title: string, ...children: (Node | null)[]): HTMLElement {
+  return el("section", { class: "group" }, el("h3", { text: title }), ...children);
+}
+
+function fillHome(main: HTMLElement, current: State): void {
+  const waiting = current.sessions.filter((session) => session.status === "waiting" && !session.asking);
+  if (current.asks.length || waiting.length) {
     main.append(
-      el(
-        "button",
-        { class: "row", onclick: () => follow(session) },
-        el(
-          "div",
-          { class: "row-top" },
-          el("span", { class: "chip", text: engine(session.kind) }),
-          el("span", { class: "place", text: session.project }),
-          el("span", { class: `state ${tone}`, text: label }),
-        ),
-        el("div", { class: "row-title", text: session.title || session.project }),
-        said(session),
+      section(
+        "Needs you",
+        ...current.asks.map((ask) => askCard(ask, current)),
+        ...waiting.map((session) => sessionCard(session)),
       ),
     );
   }
-}
-
-function oneLine(text: string, max: number): string {
-  const line = text.replace(/\s+/g, " ").trim();
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
-}
-
-function said(session: Session): HTMLElement {
-  const box = el("div", { class: "said" });
-  const reply = session.status === "working" || session.status === "waiting" ? session.detail : null;
-  if (reply) box.append(el("div", { class: "said-agent", text: oneLine(reply, 160) }));
-  else if (session.lastText) box.append(el("div", { class: "said-agent", text: oneLine(session.lastText, 160) }));
-  if (session.lastPrompt) box.append(el("div", { class: "said-you", text: `You: ${oneLine(session.lastPrompt, 100)}` }));
-  if (!box.childElementCount) box.append(el("div", { class: "said-you", text: "Nothing said yet" }));
-  return box;
+  const rest = current.sessions
+    .filter((session) => !waiting.includes(session))
+    .sort((a, b) => rank(a) - rank(b) || a.quietMs - b.quietMs);
+  if (rest.length) main.append(section("Sessions", ...rest.map((session) => sessionCard(session))));
+  if (!current.sessions.length) {
+    main.append(
+      el(
+        "div",
+        { class: "blank" },
+        el("p", { text: "Nothing is running on the PC." }),
+        el("button", { class: "primary", text: "Hand off a task", onclick: () => handOff() }),
+      ),
+    );
+  }
+  if (reports.length) {
+    main.append(
+      section(
+        "Latest results",
+        ...reports.slice(0, 3).map((report) => reportCard(report, true)),
+        el("button", { class: "quiet more", text: "All results", onclick: () => switchTab("inbox") }),
+      ),
+    );
+  }
 }
 
 function rank(session: Session): number {
@@ -208,14 +222,35 @@ function rank(session: Session): number {
   return tone === "warn" ? 0 : tone === "ok" ? 1 : 2;
 }
 
+function sessionCard(session: Session): HTMLElement {
+  const { label, tone } = sessionState(session);
+  const live = session.status === "working" || session.status === "thinking" || session.status === "waiting";
+  const reply = live && session.detail ? session.detail : session.lastText;
+  return el(
+    "button",
+    { class: `row ${tone === "warn" ? "urgent" : ""}`, onclick: () => openSession(session) },
+    el(
+      "div",
+      { class: "row-top" },
+      el("span", { class: "chip", text: engine(session.kind) }),
+      el("span", { class: "place", text: session.project }),
+      el("span", { class: `state ${tone}`, text: label }),
+    ),
+    el("div", { class: "row-title", text: session.title || session.project }),
+    reply ? el("div", { class: "said-agent", text: oneLine(reply, 180) }) : null,
+    session.lastPrompt ? el("div", { class: "said-you", text: `You: ${oneLine(session.lastPrompt, 100)}` }) : null,
+    !reply && !session.lastPrompt ? el("div", { class: "said-you", text: "Nothing said yet" }) : null,
+  );
+}
+
 function askCard(ask: Ask, current: State): HTMLElement {
   const spec = ask.spec;
   const text = String(spec.ask ?? spec.prompt ?? spec.action ?? "An agent asks you something");
   const session = current.sessions.find((candidate) => candidate.instance === ask.session);
   const card = el(
-    "section",
+    "div",
     { class: "ask" },
-    el("div", { class: "ask-from", text: `${ask.project}${session ? ` · ${session.title}` : ""}` }),
+    el("div", { class: "ask-from", text: `${session?.project ?? ask.project}${session ? ` · ${session.title}` : ""}` }),
     el("div", { class: "ask-text", text }),
   );
   if (spec.why) card.append(el("div", { class: "ask-why", text: String(spec.why) }));
@@ -236,9 +271,8 @@ function askCard(ask: Ask, current: State): HTMLElement {
   );
   if ((kind === "pick" || kind === "choice") && options.length) {
     for (const option of options) {
-      const recommended = option.id === spec.rec;
       actions.append(
-        el("button", { class: recommended ? "primary" : "", text: option.title, onclick: () => send({ id: option.id }) }),
+        el("button", { class: option.id === spec.rec ? "primary" : "", text: option.title, onclick: () => send({ id: option.id }) }),
       );
     }
   } else if (kind === "multi" && options.length) {
@@ -276,6 +310,56 @@ function askCard(ask: Ask, current: State): HTMLElement {
   return card;
 }
 
+function reportCard(report: Report, compact: boolean): HTMLElement {
+  const card = el(
+    "article",
+    { class: "card report" },
+    el(
+      "div",
+      { class: "row-top" },
+      el("span", { class: "place strong", text: report.project ?? "" }),
+      report.outcome ? el("span", { class: `state ${outcomeTone(report.outcome)}`, text: outcomeLabel(report.outcome) }) : null,
+      el("span", { class: "when", text: ago(Date.now() - report.at) }),
+    ),
+    el("h2", { text: report.title ?? "Report" }),
+    report.text ? el("p", { class: compact ? "clamp" : "", text: report.text }) : null,
+  );
+  const count = compact ? Math.min(report.images, 1) : report.images;
+  for (let index = 0; index < count; index++) {
+    const image = el("img", { class: compact ? "thumb" : "" });
+    image.loading = "lazy";
+    image.src = `/api/media/${encodeURIComponent(report.id)}/${index}`;
+    image.alt = report.captions?.[index] ?? "";
+    image.addEventListener("error", () => image.remove());
+    image.addEventListener("click", (event) => {
+      event.stopPropagation();
+      window.open(image.src, "_blank");
+    });
+    card.append(image);
+  }
+  if (compact && report.images > 1) card.append(el("div", { class: "said-you", text: `${report.images} pictures` }));
+  if (compact) card.addEventListener("click", () => switchTab("inbox"));
+  return card;
+}
+
+function outcomeLabel(outcome: string): string {
+  return { done: "Done", blocked: "Blocked", needs_decision: "Needs a decision", progress: "In progress" }[outcome] ?? outcome;
+}
+
+function outcomeTone(outcome: string): string {
+  if (outcome === "done") return "ok";
+  if (outcome === "blocked" || outcome === "needs_decision") return "warn";
+  return "dim";
+}
+
+function fillResults(main: HTMLElement, list: Report[]): void {
+  if (!list.length) {
+    main.append(el("p", { class: "empty", text: "No results in the last month." }));
+    return;
+  }
+  for (const report of list) main.append(reportCard(report, false));
+}
+
 function fillPc(main: HTMLElement, current: State): void {
   const pc = current.pc;
   const line = (label: string, value: string, tone = "") =>
@@ -288,7 +372,6 @@ function fillPc(main: HTMLElement, current: State): void {
       line("Free disk", pc.freeGb === null ? "unknown" : `${pc.freeGb} GB`),
       line("Vault", pc.vault, pc.vault === "locked" ? "warn" : "ok"),
       line("Open sessions", String(current.sessions.length)),
-      line("Waiting questions", String(current.asks.length), current.asks.length ? "warn" : ""),
     ),
   );
   if (pc.vault === "locked") {
@@ -311,58 +394,18 @@ function fillPc(main: HTMLElement, current: State): void {
       },
     });
     main.append(
-      el("section", { class: "card" }, line("Board fleet", pc.fleet ? "on" : "off", pc.fleet ? "ok" : ""), toggle),
-    );
-  }
-}
-
-async function loadInbox(): Promise<void> {
-  let reports: Report[];
-  try {
-    reports = await api<Report[]>("inbox");
-  } catch (error) {
-    toast((error as Error).message);
-    return;
-  }
-  const holder = root.querySelector(".inbox");
-  if (!holder || tab !== "inbox") return;
-  holder.replaceChildren();
-  if (!reports.length) holder.append(el("p", { class: "empty", text: "No reports in the last month." }));
-  const now = Date.now();
-  for (const report of reports) {
-    const card = el(
-      "article",
-      { class: "card report" },
       el(
-        "div",
-        { class: "row-top" },
-        el("span", { class: "chip", text: report.project ?? "" }),
-        report.outcome ? el("span", { class: `state ${outcomeTone(report.outcome)}`, text: report.outcome.replace("_", " ") }) : null,
-        el("span", { class: "when", text: ago(now - report.at) }),
+        "section",
+        { class: "card" },
+        line("Board fleet", pc.fleet ? "on" : "off", pc.fleet ? "ok" : ""),
+        el("p", { class: "hint left", text: "The fleet works through board issues on its own, one tab each." }),
+        toggle,
       ),
-      el("h2", { text: report.title ?? "Report" }),
-      report.text ? el("p", { text: report.text }) : null,
     );
-    for (let index = 0; index < report.images; index++) {
-      const image = el("img");
-      image.loading = "lazy";
-      image.src = `/api/media/${encodeURIComponent(report.id)}/${index}`;
-      image.alt = report.captions?.[index] ?? "";
-      image.addEventListener("error", () => image.remove());
-      image.addEventListener("click", () => window.open(image.src, "_blank"));
-      card.append(image);
-    }
-    holder.append(card);
   }
 }
 
-function outcomeTone(outcome: string): string {
-  if (outcome === "done") return "ok";
-  if (outcome === "blocked" || outcome === "needs_decision") return "warn";
-  return "dim";
-}
-
-async function newSheet(): Promise<void> {
+async function handOff(): Promise<void> {
   let catalog: { projects: { id: string; name: string }[]; kinds: string[]; main: string };
   try {
     catalog = await api("projects");
@@ -370,50 +413,56 @@ async function newSheet(): Promise<void> {
     toast((error as Error).message);
     return;
   }
-  let kind = "claude";
+  let kind = localStorage.getItem("pocket-engine") ?? "claude";
+  const task = el("textarea", { class: "field" });
+  task.rows = 4;
+  task.placeholder = "What should happen? For example: fix the dice sound playing twice in Tavla";
   const project = el("select", { class: "field" });
   project.append(new Option("Main folder", catalog.main));
   for (const entry of [...catalog.projects].sort((a, b) => a.name.localeCompare(b.name))) {
     project.append(new Option(entry.name, entry.id));
   }
+  project.value = localStorage.getItem("pocket-project") ?? catalog.main;
   const kinds = el("div", { class: "chips" });
   const paintKinds = () => {
     kinds.replaceChildren(
-      ...catalog.kinds.map((name) =>
-        el("button", {
-          class: name === kind ? "picked" : "",
-          text: engine(name),
-          onclick: () => {
-            kind = name;
-            paintKinds();
-          },
-        }),
-      ),
+      ...catalog.kinds
+        .filter((name) => name !== "shell")
+        .map((name) =>
+          el("button", {
+            class: name === kind ? "picked" : "",
+            text: engine(name),
+            onclick: () => {
+              kind = name;
+              paintKinds();
+            },
+          }),
+        ),
     );
   };
   paintKinds();
-  const prompt = el("textarea", { class: "field" });
-  prompt.rows = 5;
-  prompt.placeholder = "First prompt, optional";
-  const title = el("input", { class: "field" });
-  title.placeholder = "Tab title, optional";
   const sheet = el("div", { class: "sheet" });
   const close = () => sheet.remove();
+  sheet.addEventListener("click", (event) => {
+    if (event.target === sheet) close();
+  });
   const start = el("button", {
     class: "primary",
     text: "Start",
     onclick: async () => {
+      const prompt = task.value.trim();
+      if (!prompt) {
+        toast("Say what should happen first");
+        return;
+      }
       start.disabled = true;
       try {
-        await api("open", {
-          project: project.value,
-          kind,
-          prompt: prompt.value.trim() || undefined,
-          title: title.value.trim() || undefined,
-        });
+        await api("open", { project: project.value, kind, prompt, title: oneLine(prompt, 40) });
+        localStorage.setItem("pocket-engine", kind);
+        localStorage.setItem("pocket-project", project.value);
         close();
-        toast(`${engine(kind)} started`);
-        setTimeout(refresh, 1200);
+        toast(`${engine(kind)} is on it`);
+        setTimeout(refresh, 1500);
       } catch (error) {
         toast((error as Error).message);
         start.disabled = false;
@@ -424,18 +473,273 @@ async function newSheet(): Promise<void> {
     el(
       "div",
       { class: "sheet-body" },
-      el("header", { class: "bar" }, el("h1", { text: "New session" }), el("button", { class: "quiet small", text: "Cancel", onclick: close })),
-      el("label", { text: "Project" }),
+      el("header", { class: "bar" }, el("h1", { text: "Hand off a task" }), el("button", { class: "quiet small", text: "Cancel", onclick: close })),
+      task,
+      el("label", { text: "Where" }),
       project,
-      el("label", { text: "Engine" }),
+      el("label", { text: "Who" }),
       kinds,
-      el("label", { text: "Prompt" }),
-      prompt,
-      title,
       start,
     ),
   );
   document.body.append(sheet);
+  task.focus();
+}
+
+function inline(text: string): Node[] {
+  return text.split(/(`[^`]+`|\*\*[^*]+\*\*)/).filter(Boolean).map((part) => {
+    if (part.startsWith("`") && part.endsWith("`")) return el("code", { text: part.slice(1, -1) });
+    if (part.startsWith("**") && part.endsWith("**")) return el("strong", { text: part.slice(2, -2) });
+    return document.createTextNode(part);
+  });
+}
+
+function markdown(text: string): HTMLElement {
+  const box = el("div", { class: "md" });
+  let list: HTMLElement | null = null;
+  let code: string[] | null = null;
+  for (const raw of text.split("\n")) {
+    if (raw.trim().startsWith("```")) {
+      if (code) {
+        box.append(el("pre", { text: code.join("\n") }));
+        code = null;
+      } else {
+        code = [];
+        list = null;
+      }
+      continue;
+    }
+    if (code) {
+      code.push(raw);
+      continue;
+    }
+    const bullet = raw.match(/^\s*(?:[-*•]|\d+\.)\s+(.*)$/);
+    if (bullet) {
+      if (!list) {
+        list = el("ul");
+        box.append(list);
+      }
+      list.append(el("li", {}, ...inline(bullet[1])));
+      continue;
+    }
+    list = null;
+    const heading = raw.match(/^#{1,6}\s+(.*)$/);
+    if (heading) box.append(el("p", { class: "h" }, ...inline(heading[1])));
+    else if (raw.trim()) box.append(el("p", {}, ...inline(raw)));
+  }
+  if (code) box.append(el("pre", { text: code.join("\n") }));
+  return box;
+}
+
+function permissionKeys(kind: string): [string, string, string][] {
+  if (kind === "claude") {
+    return [
+      ["Allow", "1", "primary"],
+      ["Always allow", "2", ""],
+      ["Deny", "\x1b", "danger"],
+    ];
+  }
+  return [
+    ["Yes", "\r", "primary"],
+    ["No", "\x1b", "danger"],
+  ];
+}
+
+async function screenLines(session: Session, count: number): Promise<string> {
+  const tail = await api<Tail>(`screen/${encodeURIComponent(session.id)}/0`);
+  const term = new Terminal({ cols: tail.cols, rows: tail.rows, scrollback: 400, allowProposedApi: true });
+  const host = el("div", { class: "xterm-host" });
+  document.body.append(host);
+  term.open(host);
+  await new Promise<void>((done) => term.write(tail.data, done));
+  const buffer = term.buffer.active;
+  const lines: string[] = [];
+  for (let index = 0; index < buffer.length; index++) lines.push(buffer.getLine(index)?.translateToString(true) ?? "");
+  term.dispose();
+  host.remove();
+  return lines
+    .filter((line) => line.trim() && !/^\s*[─━═-]{16,}\s*$/.test(line))
+    .slice(-count)
+    .join("\n");
+}
+
+function openSession(session: Session): void {
+  if (NO_CHAT.has(session.kind)) {
+    follow(session, () => closeSession());
+    return;
+  }
+  inSession = true;
+  let current = session;
+  let shown = "";
+  let sending: string | null = null;
+  let timer = 0;
+  let stuck = true;
+  const status = el("div", { class: "status" });
+  const list = el("div", { class: "chat" });
+  const needs = el("div", { class: "needs" });
+  const scroller = el("main", { class: "scroll chat-scroll" }, list, needs);
+  scroller.addEventListener("scroll", () => {
+    stuck = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 60;
+  });
+  const box = el("textarea", { class: "field compose" });
+  box.rows = 1;
+  box.placeholder = `Message ${engine(session.kind)}`;
+  box.addEventListener("input", () => {
+    box.rows = Math.min(6, Math.max(1, Math.ceil(box.scrollHeight / 22) - 1, box.value.split("\n").length));
+  });
+  const type = async (data: string) => {
+    try {
+      await api("input", { id: session.id, text: data });
+    } catch (error) {
+      toast((error as Error).message);
+    }
+  };
+  const submit = async () => {
+    const value = box.value.trim();
+    if (!value) return;
+    box.value = "";
+    box.rows = 1;
+    sending = value;
+    paintMessages(lastMessages);
+    await type(value.includes("\n") ? `\x1b[200~${value}\x1b[201~` : value);
+    setTimeout(() => void type("\r"), 150);
+  };
+  const paintStatus = () => {
+    const { label, tone } = sessionState(current);
+    const live = current.status === "working" || current.status === "thinking";
+    status.replaceChildren(el("span", { class: `dot ${tone}` }), el("span", { text: label }));
+    if (live && current.detail) status.append(el("span", { class: "status-detail", text: oneLine(current.detail, 80) }));
+  };
+  let lastMessages: Message[] = [];
+  const paintMessages = (messages: Message[]) => {
+    lastMessages = messages;
+    if (sending && messages.some((message) => message.mine && message.text.trim() === sending)) sending = null;
+    const key = `${messages.length}:${messages.at(-1)?.text.length ?? 0}:${sending ?? ""}`;
+    if (key === shown) return;
+    shown = key;
+    list.replaceChildren();
+    if (!messages.length && !sending) list.append(el("p", { class: "empty", text: "No messages yet. Say what you need below." }));
+    for (const message of messages) {
+      list.append(
+        el(
+          "div",
+          { class: `bubble ${message.mine ? "mine" : "theirs"}` },
+          message.mine ? el("p", { text: message.text }) : markdown(message.text),
+        ),
+      );
+    }
+    if (sending) list.append(el("div", { class: "bubble mine pending" }, el("p", { text: sending })));
+    if (stuck) scroller.scrollTop = scroller.scrollHeight;
+  };
+  let needsShown = false;
+  const paintNeeds = async () => {
+    const waiting = current.status === "waiting";
+    if (!waiting) {
+      needs.replaceChildren();
+      needsShown = false;
+      return;
+    }
+    if (needsShown) return;
+    needsShown = true;
+    const excerpt = await screenLines(current, 14).catch(() => "");
+    needs.replaceChildren(
+      el(
+        "div",
+        { class: "ask" },
+        el("div", { class: "ask-from", text: "Waiting for you" }),
+        el("div", { class: "ask-text", text: current.detail ?? "The agent asks something on its screen" }),
+        excerpt ? el("pre", { class: "excerpt", text: excerpt }) : null,
+        el(
+          "div",
+          { class: "ask-actions" },
+          ...permissionKeys(current.kind).map(([label, data, tone]) =>
+            el("button", {
+              class: tone,
+              text: label,
+              onclick: () => {
+                void type(data);
+                needs.replaceChildren(el("p", { class: "empty", text: "Sent" }));
+              },
+            }),
+          ),
+        ),
+      ),
+    );
+    if (stuck) scroller.scrollTop = scroller.scrollHeight;
+  };
+  const poll = async () => {
+    if (!inSession) return;
+    const [chat, fresh] = await Promise.all([
+      api<{ messages: Message[] }>(`chat/${encodeURIComponent(session.id)}`).catch(() => null),
+      api<State>("state").catch(() => null),
+    ]);
+    if (fresh) {
+      state = fresh;
+      const found = fresh.sessions.find((candidate) => candidate.id === session.id);
+      if (!found) {
+        toast("That session has ended");
+        closeSession();
+        return;
+      }
+      current = found;
+      paintStatus();
+      void paintNeeds();
+    }
+    if (chat) paintMessages(chat.messages);
+  };
+  root.replaceChildren(
+    el(
+      "header",
+      { class: "bar" },
+      el("button", { class: "quiet small", text: "‹ Back", onclick: () => closeSession() }),
+      el(
+        "div",
+        { class: "bar-title" },
+        el("strong", { text: session.title || session.project }),
+        el("span", { text: `${engine(session.kind)} · ${session.project}` }),
+      ),
+      el("button", {
+        class: "quiet small",
+        text: "Terminal",
+        onclick: () => {
+          window.clearInterval(timer);
+          follow(current, () => openSession(current));
+        },
+      }),
+    ),
+    status,
+    scroller,
+    el(
+      "footer",
+      { class: "compose-bar" },
+      el(
+        "div",
+        { class: "compose-row" },
+        box,
+        el("button", { class: "primary", text: "Send", onclick: () => void submit() }),
+      ),
+      el(
+        "div",
+        { class: "keys small-keys" },
+        el("button", { text: "Stop", onclick: () => void type("\x1b") }),
+        el("button", { text: "Enter", onclick: () => void type("\r") }),
+      ),
+    ),
+  );
+  paintStatus();
+  void poll();
+  timer = window.setInterval(() => {
+    if (!document.hidden) void poll();
+  }, 2500);
+  leaveSession = () => window.clearInterval(timer);
+}
+
+function closeSession(): void {
+  leaveSession?.();
+  leaveSession = null;
+  inSession = false;
+  render();
+  void refresh();
 }
 
 const KEYS: [string, string][] = [
@@ -453,8 +757,8 @@ const KEYS: [string, string][] = [
   ["Ctrl C", "\x03"],
 ];
 
-function follow(session: Session): void {
-  openSession = session.id;
+function follow(session: Session, back: () => void): void {
+  inSession = true;
   const term = new Terminal({ scrollback: 3000, convertEol: false, disableStdin: true, fontSize: 12 });
   const host = el("div", { class: "xterm-host" });
   const text = el("pre", { class: "screen-text" });
@@ -493,15 +797,26 @@ function follow(session: Session): void {
       void fitToPhone();
     }
   };
+  let timer = 0;
+  const onResize = () => {
+    fitted = "";
+    void fitToPhone();
+  };
   const close = () => {
-    stopFollow?.();
-    stopFollow = null;
-    openSession = null;
+    window.clearInterval(timer);
+    window.removeEventListener("resize", onResize);
     document.removeEventListener("visibilitychange", onHidden);
     void release();
     term.dispose();
-    render();
-    void refresh();
+    leaveSession = null;
+    back();
+  };
+  leaveSession = () => {
+    window.clearInterval(timer);
+    window.removeEventListener("resize", onResize);
+    document.removeEventListener("visibilitychange", onHidden);
+    void release();
+    term.dispose();
   };
   const send = async (data: string) => {
     try {
@@ -513,15 +828,11 @@ function follow(session: Session): void {
   };
   const box = el("textarea", { class: "field compose" });
   box.rows = 1;
-  box.placeholder = `Message ${engine(session.kind)}`;
-  box.addEventListener("input", () => {
-    box.rows = Math.min(6, Math.max(1, box.value.split("\n").length));
-  });
+  box.placeholder = "Type into the terminal";
   const submit = async () => {
     const value = box.value;
     if (!value.trim()) return send("\r");
     box.value = "";
-    box.rows = 1;
     await send(value.includes("\n") ? `\x1b[200~${value}\x1b[201~` : value);
     setTimeout(() => void send("\r"), 120);
   };
@@ -534,7 +845,7 @@ function follow(session: Session): void {
         "div",
         { class: "bar-title" },
         el("strong", { text: session.title || session.project }),
-        el("span", { text: `${engine(session.kind)} · ${session.project}` }),
+        el("span", { text: `Terminal · ${engine(session.kind)}` }),
       ),
     ),
     view,
@@ -549,18 +860,16 @@ function follow(session: Session): void {
 
   let total = 0;
   let size = "";
-  let timer = 0;
   let painted = 0;
   let stuckToBottom = true;
   view.addEventListener("scroll", () => {
     stuckToBottom = view.scrollTop + view.clientHeight >= view.scrollHeight - 40;
   });
   const paint = () => {
-    text.textContent = reflow(term);
+    text.textContent = rows(term);
     if (stuckToBottom) view.scrollTop = view.scrollHeight;
   };
   const poll = async () => {
-    if (openSession !== session.id) return;
     try {
       const tail = await api<Tail>(`screen/${encodeURIComponent(session.id)}/${total}`);
       const nextSize = `${tail.cols}x${tail.rows}`;
@@ -587,33 +896,21 @@ function follow(session: Session): void {
     }
   };
   document.addEventListener("visibilitychange", onHidden);
+  window.addEventListener("resize", onResize);
   void fitToPhone().then(() => setTimeout(poll, 300));
   timer = window.setInterval(() => {
     if (!document.hidden) void poll();
   }, 800);
-  let lastWidth = view.clientWidth;
-  const onResize = () => {
-    if (view.clientWidth === lastWidth) return;
-    lastWidth = view.clientWidth;
-    fitted = "";
-    void fitToPhone();
-  };
-  window.addEventListener("resize", onResize);
-  stopFollow = () => {
-    window.clearInterval(timer);
-    window.removeEventListener("resize", onResize);
-  };
 }
 
-function reflow(term: Terminal): string {
+function rows(term: Terminal): string {
   const buffer = term.buffer.active;
   const lines: string[] = [];
   for (let index = 0; index < buffer.length; index++) {
     const line = buffer.getLine(index);
     if (!line) continue;
     const raw = line.translateToString(true);
-    const content = /^\s*[─━═-]{16,}\s*$/.test(raw) ? "─".repeat(Math.min(raw.trim().length, term.cols)) : raw;
-    lines.push(content);
+    lines.push(/^\s*[─━═-]{16,}\s*$/.test(raw) ? "─".repeat(Math.min(raw.trim().length, term.cols)) : raw);
   }
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   return lines.slice(-600).join("\n");
@@ -622,8 +919,8 @@ function reflow(term: Terminal): string {
 render();
 void refresh();
 window.setInterval(() => {
-  if (!document.hidden && !openSession) void refresh();
+  if (!document.hidden && !inSession) void refresh();
 }, 3000);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && !openSession) void refresh();
+  if (!document.hidden && !inSession) void refresh();
 });
