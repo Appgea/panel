@@ -140,6 +140,7 @@ export type RunnerEvents = {
   stop(sessionId: string): Promise<void>;
   /** Devices, leases, and runnable projects from one shared portfolio scan. */
   inventory(): Promise<RunInventory>;
+  iosTargets(): Promise<RunTarget[]>;
   /** Shut down every booted simulator nobody holds. Resolves with how many went down. */
   closeIdle(): Promise<number>;
   /** Raise the window of the device at this address — Simulator.app for iOS, the emulator window
@@ -270,7 +271,7 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
   /** Attached Android devices and running emulators, portfolio-wide. Empty when adb is not
    *  installed, which is the honest answer rather than an error. */
   let android: RunTarget[] = [];
-  let ios: RunTarget[] = [];
+  let ios: RunTarget[] | null = null;
   /** Udids of booted simulators nobody holds, as Rust counts them. What "Shut down idle" offers. */
   let idle: string[] = [];
   let closingIdle = false;
@@ -587,7 +588,7 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
           });
         }
       } else if (family === "ios") {
-        out.push(...ios.map((target) => ({ ...target })));
+        out.push(...(ios ?? []).map((target) => ({ ...target })));
       } else if (family === "android") {
         // Android comes from `adb` and `emulator`, which Rust runs for the whole portfolio at the
         // same moment it lists simulators — the family is per project, the devices are not. Which
@@ -699,6 +700,13 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
     return select;
   };
 
+  const missingTarget = (address: string): HTMLOptionElement => {
+    const status = !ios && address.startsWith("ios:") ? "checking connection…" : "unavailable";
+    const option = new Option(`${pickNames.get(address) ?? address} · ${status}`, address);
+    option.disabled = true;
+    return option;
+  };
+
   const buildRunTargetPicker = (
     projectId: string,
     selected: string,
@@ -743,9 +751,7 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
       group.append(option);
     }
     if (selected && !list.some((target) => target.id === selected)) {
-      const missing = new Option(`${pickNames.get(selected) ?? selected} · unavailable`, selected);
-      missing.disabled = true;
-      select.append(missing);
+      select.append(missingTarget(selected));
     }
     select.value = selected;
     select.addEventListener("change", () => onChange(select.value));
@@ -756,10 +762,11 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
   const paintDevice = (card: HTMLElement, p: Pick<RunnerProject, "id">, inline: boolean): void => {
     const select = card.querySelector<HTMLSelectElement>(".run-device")!;
     const list = targetsFor(p.id);
-    select.hidden = !inline && list.length <= 1;
     const wanted = picks.get(p.id);
+    select.hidden = !inline && !wanted && list.length <= 1;
     const destination = autoDestination(p.id);
-    const key = JSON.stringify([list.map(t => [t.id, t.family, t.runtime]), destination.label, wanted]);
+    const checking = !ios && wanted?.startsWith("ios:");
+    const key = JSON.stringify([list.map(t => [t.id, t.family, t.runtime]), destination.label, wanted, checking]);
 
     // The binding is part of the key: the app's device is named in the Auto option, so a project
     // that has just earned one has to relist rather than keep saying "fresh simulator".
@@ -794,9 +801,7 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
         group.append(option);
       }
       if (wanted && !list.some((target) => target.id === wanted)) {
-        const missing = new Option(`${pickNames.get(wanted) ?? wanted} · unavailable`, wanted);
-        missing.disabled = true;
-        select.append(missing);
+        select.append(missingTarget(wanted));
       }
     } else {
       const options = select.options;
@@ -877,7 +882,7 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
   const runtimeFor = (run: Run): string =>
     devices.find((device) => device.name === run.device)?.runtime ??
     android.find((target) => target.id === run.address)?.runtime ??
-    ios.find((target) => target.id === run.address)?.runtime ??
+    ios?.find((target) => target.id === run.address)?.runtime ??
     "";
 
   /** The lifecycle is intentionally coarse: Flutter and Xcode report different intermediate
@@ -1232,6 +1237,7 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
     tile: HTMLElement;
     key: string;
     inventory?: Map<string, string> | null;
+    ios?: RunTarget[] | null;
     pick?: string;
   }>();
 
@@ -1260,9 +1266,10 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
       const { tile } = entry;
       tile.classList.toggle("is-busy", busy.has(p.id));
       const pick = picks.get(p.id);
-      if (entry.inventory !== targets || entry.pick !== pick) {
+      if (entry.inventory !== targets || entry.ios !== ios || entry.pick !== pick) {
         paintDevice(tile, p, false);
         entry.inventory = targets;
+        entry.ios = ios;
         entry.pick = pick;
       }
       const go = tile.querySelector<HTMLButtonElement>(".run-go")!;
@@ -1807,24 +1814,29 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
     devices = inventory.devices;
     leased = new Map(Object.entries(inventory.leases));
     android = inventory.androidDevices;
-    ios = inventory.iosDevices ?? [];
     idle = inventory.idle ?? [];
     absorbTargets(inventory.targets);
   };
 
   /** Re-read the portfolio as one snapshot. Rust shares device scans across every field. */
   let inventoryRequest: Promise<void> | null = null;
+  let iosRequest: Promise<void> | null = null;
   let inventoryKey = "";
-  const refreshInventory = (): Promise<void> => {
-    if (inventoryRequest) return inventoryRequest;
-    inventoryRequest = events.inventory().then((inventory) => {
+  const refreshInventory = async (waitForPhones = false): Promise<void> => {
+    iosRequest ??= events.iosTargets().then((phones) => {
+      if (JSON.stringify(ios) === JSON.stringify(phones)) return;
+      ios = phones;
+      if (targets) paintAll();
+    }).finally(() => { iosRequest = null; });
+    inventoryRequest ??= events.inventory().then((inventory) => {
       const key = JSON.stringify(inventory);
       if (inventoryKey === key) return;
       absorbInventory(inventory);
       inventoryKey = key;
       paintAll();
     }).finally(() => { inventoryRequest = null; });
-    return inventoryRequest;
+    if (waitForPhones) await Promise.all([inventoryRequest, iosRequest]);
+    else await inventoryRequest;
   };
 
   /* --------------------------------------------------------------- handle */
@@ -1858,7 +1870,7 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
       const refresh = head.querySelector<HTMLButtonElement>(".run-refresh-devices")!;
       refresh.addEventListener("click", () => {
         refresh.disabled = true;
-        void refreshInventory().finally(() => { refresh.disabled = false; });
+        void refreshInventory(true).finally(() => { refresh.disabled = false; });
       });
       head.querySelector<HTMLButtonElement>(".run-show-simulator")!
         .addEventListener("click", () => events.focus());
@@ -1916,7 +1928,8 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
       inner.append(head, deckSection, launchSection);
       host.replaceChildren(inner);
       build();
-      refreshInventory();
+      if (!ios) refresh.textContent = "Checking iOS…";
+      void refreshInventory(true).finally(() => { refresh.textContent = "Refresh devices"; });
     },
 
     sync(projects) {
@@ -2022,8 +2035,8 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
       fresh = false,
     ) {
       if (busy.has(projectId)) return false;
-      if (!targets) absorbInventory(await events.inventory());
-      if (!targets?.has(projectId)) return false;
+      if (!targets) await refreshInventory();
+      if (!targets?.has(projectId) || busy.has(projectId)) return false;
       busy.add(projectId);
       paintAll();
       try {
@@ -2054,7 +2067,7 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
       const select = buildDevicePicker(projectId);
       const refresh = actionButton("run-refresh-devices", "Refresh devices", "reload", () => {
         refresh.disabled = true;
-        void refreshInventory().finally(() => { refresh.disabled = false; });
+        void refreshInventory(true).finally(() => { refresh.disabled = false; });
       });
       refresh.title = "Reconnect your phone, then refresh. iPhone needs trust and Developer Mode. Android needs USB debugging.";
       picker.append(select, refresh);

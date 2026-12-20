@@ -152,6 +152,7 @@ const termTheme = () => (isLight() ? lightTheme : darkTheme);
  */
 const THEME_NOTIFY_MODE = 2031;
 const BAKED_COLOUR_MIN_CONTRAST = 4.5;
+const OSC_COLOUR = /(?:\x1b\]|\x9d)0*(?:4|1[012]|104|11[012])(?!\d)/;
 
 /*
  * Terminal zoom. One size for the WHOLE deck, not per pane: the wall shows many terminals at
@@ -621,8 +622,15 @@ export class TerminalDeck {
     };
   }
 
+  private openRenderer(pane: Pane): void {
+    if (!pane.term.element) pane.term.open(pane.mount);
+  }
+
   private writeChunk(sessionId: string, pane: Pane, chunk: TerminalChunk): void {
-    if (chunk.data) pane.term.write(chunk.data);
+    if (chunk.data) {
+      this.openRenderer(pane);
+      pane.term.write(chunk.data);
+    }
     // Ended once is ended: a late closing chunk after ended() must not say it twice.
     if (!chunk.closed || pane.dead) return;
     const word = this.events.asleep?.(sessionId) ? "asleep" : "session ended";
@@ -808,7 +816,7 @@ export class TerminalDeck {
         callback(links.length ? links : undefined);
       },
     });
-    term.open(mount);
+    if (!restore || OSC_COLOUR.test(restore.screen)) term.open(mount);
 
     const pane: Pane = {
       mount,
@@ -1084,6 +1092,7 @@ export class TerminalDeck {
       // (and its tab is painted) but its canvas is nowhere on screen — the exact blank project
       // terminal failure.
       if (pane.mount.parentElement !== this.host) this.host.appendChild(pane.mount);
+      if (id === sessionId) this.openRenderer(pane);
       pane.mount.hidden = id !== sessionId;
     }
     if (!sessionId) return;
@@ -1424,6 +1433,7 @@ export class TerminalDeck {
   adopt(sessionId: string, cell: HTMLElement): void {
     const pane = this.panes.get(sessionId);
     if (!pane) return;
+    this.openRenderer(pane);
     cell.appendChild(pane.mount);
     pane.mount.hidden = false;
   }
@@ -1461,6 +1471,7 @@ export class TerminalDeck {
     this.unlend();
     const pane = this.panes.get(sessionId);
     if (!pane) return;
+    this.openRenderer(pane);
     cell.appendChild(pane.mount);
     pane.mount.hidden = false;
     let lendFrame = 0;

@@ -2844,10 +2844,8 @@ fn auto_target(
         return targets::resolve(root, "localhost", owner);
     }
     if !extra_instance {
-        for candidate in targets::list_for(root, kind, owner) {
-            if candidate.owns && candidate.held_by.is_none() {
-                return Ok(candidate);
-            }
+        if let Some(candidate) = targets::owned_for(root, kind, owner) {
+            return Ok(candidate);
         }
     }
     if let Some(free) = targets::free_in_family(home_family, owner) {
@@ -2954,6 +2952,11 @@ async fn android_targets() -> Result<Vec<targets::Target>, String> {
     off_main(|| Ok(targets::android_devices())).await
 }
 
+#[tauri::command]
+async fn ios_targets() -> Result<Vec<targets::Target>, String> {
+    off_main(|| Ok(targets::ios_devices())).await
+}
+
 #[derive(serde::Serialize)]
 struct SimTarget {
     project: String,
@@ -2970,7 +2973,6 @@ struct RunInventory {
     devices: Vec<sim::SimDevice>,
     leases: std::collections::BTreeMap<String, leases::Lease>,
     android_devices: Vec<targets::Target>,
-    ios_devices: Vec<targets::Target>,
     targets: Vec<SimTarget>,
     idle: Vec<String>,
 }
@@ -3043,14 +3045,12 @@ fn sim_targets_from(
 #[tauri::command]
 async fn run_inventory() -> Result<RunInventory, String> {
     off_main(|| {
-        let (devices, android_devices, ios_devices) = std::thread::scope(|s| {
+        let (devices, android_devices) = std::thread::scope(|s| {
             let h_sim = s.spawn(sim::list_devices);
             let h_and = s.spawn(targets::android_devices);
-            let h_ios = s.spawn(targets::ios_devices);
             (
                 h_sim.join().unwrap_or_default(),
                 h_and.join().unwrap_or_default(),
-                h_ios.join().unwrap_or_default(),
             )
         });
         let targets = sim_targets_from(&devices, &android_devices);
@@ -3063,7 +3063,6 @@ async fn run_inventory() -> Result<RunInventory, String> {
             devices,
             leases,
             android_devices,
-            ios_devices,
             targets,
             idle,
         })
@@ -4118,6 +4117,7 @@ fn main() {
             sim_targets,
             device_leases,
             android_targets,
+            ios_targets,
             sim_focus,
             open_server,
             open_link,

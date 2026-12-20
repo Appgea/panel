@@ -169,10 +169,10 @@ fn apple_tooling() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Every target this project could be launched on right now, in picker order: its own device
-/// first, then the rest of its family, then the other families in `families_for` order.
-pub fn list_for(root: &Path, kind: &str, owner: &str) -> Vec<Target> {
-    list_for_filtered(root, kind, owner, true)
+pub fn owned_for(root: &Path, kind: &str, owner: &str) -> Option<Target> {
+    list_for_filtered(root, kind, owner, false)
+        .into_iter()
+        .find(|target| target.owns && target.held_by.is_none())
 }
 
 pub fn list_for_debug(root: &Path, kind: &str, owner: &str) -> Vec<Target> {
@@ -180,13 +180,21 @@ pub fn list_for_debug(root: &Path, kind: &str, owner: &str) -> Vec<Target> {
 }
 
 fn list_for_filtered(root: &Path, kind: &str, owner: &str, include_ios: bool) -> Vec<Target> {
-    let held = leases::held();
-    let sims = sim::list_devices();
-    let own = sim::own_device(&sims, root).map(|device| device.udid);
     let families: Vec<&str> = families_for(root, kind)
         .into_iter()
         .filter(|family| include_ios || *family != "ios")
         .collect();
+    let sims = if families.iter().any(|family| matches!(*family, "iphone" | "ipad")) {
+        sim::list_devices()
+    } else {
+        Vec::new()
+    };
+    let own = if sims.is_empty() {
+        None
+    } else {
+        sim::own_device(&sims, root).map(|device| device.udid)
+    };
+    let held = leases::held();
     // The Android app id is read once for the whole list, not once per device — and only when
     // there is an Android family to answer for, so an iOS-only project pays nothing for it.
     let package = families
@@ -252,6 +260,14 @@ fn owns_android(target: &Target, package: &str) -> bool {
     !target.device.is_empty()
         && target.booted
         && android::packages(&target.device).contains(package)
+}
+
+fn discover_family(family: &str) -> Vec<Target> {
+    let sims = match family {
+        "iphone" | "ipad" => sim::list_devices(),
+        _ => Vec::new(),
+    };
+    family_members(family, &sims)
 }
 
 fn family_members(family: &str, sims: &[sim::SimDevice]) -> Vec<Target> {
@@ -430,14 +446,13 @@ pub fn resolve(root: &Path, address: &str, owner: &str) -> Result<Target, String
             owns: false,
         });
     }
-    let sims = sim::list_devices();
-    let held = leases::held();
     // Matched on the ADDRESS, not on the device id behind it. A powered-off AVD has no serial to
     // compare against yet — its address is the only thing about it that exists.
-    let found = family_members(&family, &sims)
+    let found = discover_family(&family)
         .into_iter()
         .find(|target| target.id == address)
         .ok_or_else(|| format!("that device is gone: {address}"))?;
+    let held = leases::held();
     if !leases::free_for(&held, &found.id, owner) {
         let lease = &held[&found.id];
         return Err(format!(
@@ -465,9 +480,9 @@ pub fn resolve(root: &Path, address: &str, owner: &str) -> Result<Target, String
 /// emulator is minutes of cold boot, and a phone on the desk is not somebody's session at all —
 /// so a device that is already up wins, and a powered-off AVD is the fallback.
 pub fn free_in_family(family: &str, owner: &str) -> Option<Target> {
+    let members = discover_family(family);
     let held = leases::held();
-    let sims = sim::list_devices();
-    let free: Vec<Target> = family_members(family, &sims)
+    let free: Vec<Target> = members
         .into_iter()
         .filter(|target| leases::free_for(&held, &target.id, owner))
         .collect();

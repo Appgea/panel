@@ -1,0 +1,12 @@
+#!/usr/bin/env -S kural run
+
+fn main() -> () ! Text uses env, io
+  let input = first(args()) else "5000"
+  let lines = int(input) else fail "Choose a positive line count"
+  if lines < 1
+    fail "Choose a positive line count"
+  let esc = utf8Decode([27]) else fail "Missing escape character"
+  let cr = utf8Decode([13]) else fail "Missing carriage return"
+  for i in range(lines)
+    let step = text(i + 1)
+    print("Building " ++ step ++ cr ++ esc ++ "[2K" ++ esc ++ "[32m✓" ++ esc ++ "[0m Built module " ++ step ++ " · arm64 → build/release/📦" ++ cr)

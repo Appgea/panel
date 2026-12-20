@@ -188,7 +188,6 @@ export type RunInventory = {
   devices: SimDevice[];
   leases: Record<string, DeviceLease>;
   androidDevices: RunTarget[];
-  iosDevices: RunTarget[];
   targets: SimTarget[];
   /** Udids of booted simulators nobody holds. Rust decides; the screen only offers to shut them. */
   idle: string[];

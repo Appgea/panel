@@ -51,20 +51,16 @@ fn trim_screen(screen: &mut String) {
 }
 
 /// Cut to at most `SCREEN_CAP`, starting on a character and, where one exists, a line boundary.
-fn trim_to_cap(screen: &mut String) {
+fn screen_start(screen: &str) -> usize {
     if screen.len() <= SCREEN_CAP {
-        return;
+        return 0;
     }
-    let over = screen.len() - SCREEN_CAP;
-    let mut cut = screen
-        .char_indices()
-        .map(|(at, _)| at)
-        .find(|at| *at >= over)
-        .unwrap_or(screen.len());
-    if let Some(newline) = screen[cut..].find('\n') {
-        cut += newline + 1;
-    }
-    screen.drain(..cut);
+    let cut = screen.ceil_char_boundary(screen.len() - SCREEN_CAP);
+    screen[cut..].find('\n').map_or(cut, |at| cut + at + 1)
+}
+
+fn trim_to_cap(screen: &mut String) {
+    screen.drain(..screen_start(screen));
 }
 
 /// What to run in a new PTY.
@@ -318,11 +314,7 @@ impl TerminalManager {
         self.sessions
             .get(terminal_id)
             .and_then(|session| session.screen.lock().ok())
-            .map(|kept| {
-                let mut tail = kept.clone();
-                trim_to_cap(&mut tail);
-                tail
-            })
+            .map(|kept| kept[screen_start(&kept)..].to_owned())
     }
 
     pub fn write(&mut self, terminal_id: &str, data: &str) -> Result<()> {

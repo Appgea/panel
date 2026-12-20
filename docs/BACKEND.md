@@ -173,7 +173,8 @@ Agent launch (inside `start_session`): `kind_program()` maps `opencode-kimi-k3` 
 | command | args → returns | what it does |
 |---|---|---|
 | `start_sim` | `project, device?, allow_extra?, extra_instance?, restart?, fresh?, cols, rows` → `SimStart` | Run the project on a **target address** in a PTY (`flutter run`, native build, Godot…). **One run per project**: a second call returns the live run unless `extra_instance` or `restart`. `fresh` uninstalls the app first. Takes a device **lease**. Not registered with the ingress. Hot reload = `write_terminal(id,"r")`. |
-| `run_inventory` | → `RunInventory` | One portfolio scan: devices + leases + project bindings. |
+| `run_inventory` | → `RunInventory` | Simulators, Android devices, leases and project bindings. |
+| `ios_targets` | → `Vec<Target>` | Physical iPhones and iPads, discovered in parallel with the portfolio. |
 | `sim_targets` | → `Vec<SimTarget>` | Which projects are runnable (same detection as the run plan). |
 | `list_simulators` | → `Vec<SimDevice>` | `simctl` inventory. |
 | `android_targets` | → `Vec<Target>` | `adb` devices + AVDs (separate: `adb` may be absent). |

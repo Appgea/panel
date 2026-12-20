@@ -582,7 +582,8 @@ only after I approve the exact prompt. Never ship, spend or change a price on yo
       const last = days.reduce((at, n, i) => (n ? i : at), -1);
       return { last_commit: last >= 0 ? now - (13 - last) * 86_400_000 : 0, days };
     },
-    run_inventory: () => ({ devices: [], leases: {}, androidDevices: [], iosDevices: [], targets: [] }),
+    run_inventory: () => ({ devices: [], leases: {}, androidDevices: [], targets: [] }),
+    ios_targets: () => [],
     session_busy: () => false,
     session_cwd: ({ session: id }) => {
       if (id === MANAGER_SESSION.id) return OPS;
