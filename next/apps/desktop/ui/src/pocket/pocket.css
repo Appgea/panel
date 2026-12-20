@@ -50,6 +50,7 @@ button {
   padding: 10px 14px;
   min-height: 44px;
   cursor: pointer;
+  touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -391,6 +392,7 @@ button.small {
 }
 
 .screen {
+  position: relative;
   flex: 1;
   overflow: auto;
   background: var(--bg-sunken);
@@ -412,20 +414,46 @@ button.small {
   position: absolute;
   left: -10000px;
   top: 0;
-  transform-origin: top left;
 }
 
-.screen.raw {
-  position: relative;
+.probe {
+  position: absolute;
+  visibility: hidden;
+  padding: 0;
+  white-space: pre;
 }
 
-.screen.raw .screen-text {
-  display: none;
+.place {
+  font-size: 12px;
+  color: var(--ink-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
-.screen.raw .xterm-host {
-  position: relative;
-  left: 0;
+.said {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.said-agent {
+  font-size: 14px;
+  line-height: 1.35;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.said-you {
+  font-size: 13px;
+  color: var(--ink-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .compose-bar {

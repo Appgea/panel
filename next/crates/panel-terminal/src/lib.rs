@@ -343,6 +343,13 @@ impl TerminalManager {
         })
     }
 
+    pub fn size_and_quiet(&self, terminal_id: &str) -> Option<(u16, u16, u64)> {
+        let session = self.sessions.get(terminal_id)?;
+        let size = session.master.get_size().ok()?;
+        let quiet_ms = now_ms().saturating_sub(session.screen.lock().ok()?.at_ms);
+        Some((size.cols, size.rows, quiet_ms))
+    }
+
     pub fn write(&mut self, terminal_id: &str, data: &str) -> Result<()> {
         let session = self
             .sessions

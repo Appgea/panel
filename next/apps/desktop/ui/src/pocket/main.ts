@@ -12,6 +12,8 @@ type Session = {
   asking: boolean;
   status: string | null;
   detail: string | null;
+  lastPrompt: string;
+  lastText: string;
 };
 type Option = { id: string; title: string; desc?: string };
 type Ask = { qid: string; session: string; project: string; spec: Record<string, unknown>; at: number };
@@ -94,7 +96,7 @@ function sessionState(session: Session): { label: string; tone: string } {
   if (session.asking || session.status === "waiting") return { label: "Needs you", tone: "warn" };
   if (session.quietMs < 4000) return { label: "Working", tone: "ok" };
   if (session.status === "done") return { label: `Done ${ago(session.quietMs)} ago`, tone: "dim" };
-  return { label: `Quiet ${ago(session.quietMs)}`, tone: "dim" };
+  return { label: `Idle ${ago(session.quietMs)}`, tone: "dim" };
 }
 
 function toast(message: string): void {
@@ -176,13 +178,29 @@ function fillSessions(main: HTMLElement, current: State): void {
           "div",
           { class: "row-top" },
           el("span", { class: "chip", text: engine(session.kind) }),
+          el("span", { class: "place", text: session.project }),
           el("span", { class: `state ${tone}`, text: label }),
         ),
         el("div", { class: "row-title", text: session.title || session.project }),
-        el("div", { class: "row-sub", text: session.detail || session.project }),
+        said(session),
       ),
     );
   }
+}
+
+function oneLine(text: string, max: number): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+function said(session: Session): HTMLElement {
+  const box = el("div", { class: "said" });
+  const reply = session.status === "working" || session.status === "waiting" ? session.detail : null;
+  if (reply) box.append(el("div", { class: "said-agent", text: oneLine(reply, 160) }));
+  else if (session.lastText) box.append(el("div", { class: "said-agent", text: oneLine(session.lastText, 160) }));
+  if (session.lastPrompt) box.append(el("div", { class: "said-you", text: `You: ${oneLine(session.lastPrompt, 100)}` }));
+  if (!box.childElementCount) box.append(el("div", { class: "said-you", text: "Nothing said yet" }));
+  return box;
 }
 
 function rank(session: Session): number {
@@ -441,21 +459,46 @@ function follow(session: Session): void {
   const host = el("div", { class: "xterm-host" });
   const text = el("pre", { class: "screen-text" });
   const view = el("div", { class: "screen" }, text, host);
-  let mode: "text" | "screen" = "text";
-  const modeButton = el("button", {
-    class: "quiet small",
-    text: "Screen",
-    onclick: () => {
-      mode = mode === "text" ? "screen" : "text";
-      modeButton.textContent = mode === "text" ? "Screen" : "Text";
-      view.classList.toggle("raw", mode === "screen");
-      paint();
-    },
-  });
+  const release = () =>
+    fetch("/api/release", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: session.id }),
+      keepalive: true,
+    }).catch(() => undefined);
+  let fitted = "";
+  const fitToPhone = async () => {
+    const probe = el("span", { class: "screen-text probe", text: "M".repeat(100) });
+    view.append(probe);
+    const charWidth = probe.getBoundingClientRect().width / 100;
+    const lineHeight = probe.getBoundingClientRect().height;
+    probe.remove();
+    if (!charWidth || !lineHeight) return;
+    const cols = Math.max(20, Math.floor((view.clientWidth - 24) / charWidth));
+    const rows = Math.max(12, Math.floor((view.clientHeight - 20) / lineHeight));
+    const want = `${cols}x${rows}`;
+    if (want === fitted) return;
+    fitted = want;
+    try {
+      await api("fit", { id: session.id, cols, rows });
+    } catch (error) {
+      toast((error as Error).message);
+    }
+  };
+  const onHidden = () => {
+    if (document.hidden) {
+      fitted = "";
+      void release();
+    } else {
+      void fitToPhone();
+    }
+  };
   const close = () => {
     stopFollow?.();
     stopFollow = null;
     openSession = null;
+    document.removeEventListener("visibilitychange", onHidden);
+    void release();
     term.dispose();
     render();
     void refresh();
@@ -487,8 +530,12 @@ function follow(session: Session): void {
       "header",
       { class: "bar" },
       el("button", { class: "quiet small", text: "‹ Back", onclick: close }),
-      el("div", { class: "bar-title" }, el("strong", { text: session.title || session.project }), el("span", { text: engine(session.kind) })),
-      modeButton,
+      el(
+        "div",
+        { class: "bar-title" },
+        el("strong", { text: session.title || session.project }),
+        el("span", { text: `${engine(session.kind)} · ${session.project}` }),
+      ),
     ),
     view,
     el(
@@ -509,13 +556,7 @@ function follow(session: Session): void {
     stuckToBottom = view.scrollTop + view.clientHeight >= view.scrollHeight - 40;
   });
   const paint = () => {
-    if (mode === "screen") {
-      const inner = host.querySelector<HTMLElement>(".xterm-screen");
-      const width = inner?.offsetWidth ?? 0;
-      host.style.transform = width ? `scale(${Math.min(1, view.clientWidth / width)})` : "";
-    } else {
-      text.textContent = reflow(term);
-    }
+    text.textContent = reflow(term);
     if (stuckToBottom) view.scrollTop = view.scrollHeight;
   };
   const poll = async () => {
@@ -545,11 +586,23 @@ function follow(session: Session): void {
       if ((error as Error).message.includes("ended")) close();
     }
   };
-  void poll();
+  document.addEventListener("visibilitychange", onHidden);
+  void fitToPhone().then(() => setTimeout(poll, 300));
   timer = window.setInterval(() => {
     if (!document.hidden) void poll();
   }, 800);
-  stopFollow = () => window.clearInterval(timer);
+  let lastWidth = view.clientWidth;
+  const onResize = () => {
+    if (view.clientWidth === lastWidth) return;
+    lastWidth = view.clientWidth;
+    fitted = "";
+    void fitToPhone();
+  };
+  window.addEventListener("resize", onResize);
+  stopFollow = () => {
+    window.clearInterval(timer);
+    window.removeEventListener("resize", onResize);
+  };
 }
 
 function reflow(term: Terminal): string {
@@ -559,7 +612,7 @@ function reflow(term: Terminal): string {
     const line = buffer.getLine(index);
     if (!line) continue;
     const raw = line.translateToString(true);
-    const content = /^\s*[─━═-]{16,}\s*$/.test(raw) ? "─".repeat(16) : raw;
+    const content = /^\s*[─━═-]{16,}\s*$/.test(raw) ? "─".repeat(Math.min(raw.trim().length, term.cols)) : raw;
     if (line.isWrapped && lines.length) lines[lines.length - 1] += content;
     else lines.push(content);
   }

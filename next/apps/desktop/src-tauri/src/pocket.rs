@@ -56,6 +56,11 @@ pub fn start(app: AppHandle) {
         }
     };
     let owners = std::sync::Arc::new(config.owners);
+    let keeper = app.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(10));
+        restore_forgotten(&keeper);
+    });
     std::thread::spawn(move || {
         for request in server.incoming_requests() {
             let app = app.clone();
@@ -104,6 +109,8 @@ fn handle(app: &AppHandle, owners: &[String], mut request: Request) {
             return;
         }
         (Method::Post, ["input"]) => input(app, &body),
+        (Method::Post, ["fit"]) => fit(app, &body),
+        (Method::Post, ["release"]) => release(app, &body),
         (Method::Post, ["open"]) => open(app, &body),
         (Method::Post, ["answer"]) => answer(app, &body),
         (Method::Post, ["fleet"]) => fleet(&body),
@@ -149,24 +156,34 @@ fn state(app: &AppHandle) -> Value {
     let desktop = app.state::<DesktopState>();
     let statuses = desktop.ingress.statuses();
     let asks = desktop.ingress.open_asks();
+    let names: std::collections::HashMap<String, String> =
+        crate::all_projects().into_iter().map(|project| (project.id, project.name)).collect();
+    let words = words(app);
     let sessions: Vec<Value> = {
         let live = live_sessions(&desktop);
         let terminals = desktop.terminals.lock().unwrap();
         live.into_iter()
             .map(|session| {
-                let quiet_ms = terminals.tail(&session.terminal_id, u64::MAX).map_or(u64::MAX, |tail| tail.quiet_ms);
+                let quiet_ms = terminals.size_and_quiet(&session.terminal_id).map_or(u64::MAX, |(_, _, quiet)| quiet);
                 let asking = asks.iter().any(|ask| ask["session"] == session.instance.as_str());
                 let hook = statuses.get(&session.instance).cloned().unwrap_or(Value::Null);
+                let said = words.get(&session.id).cloned().unwrap_or_default();
+                let place = match session.project.as_str() {
+                    MAIN_ID | crate::CPO_ID => "Main folder".to_string(),
+                    id => names.get(id).cloned().unwrap_or_else(|| id.to_string()),
+                };
                 json!({
                     "id": session.id,
                     "instance": session.instance,
-                    "project": session.project,
+                    "project": place,
                     "kind": session.kind,
                     "title": session.title,
                     "quietMs": quiet_ms,
                     "asking": asking,
                     "status": hook["status"],
                     "detail": hook["detail"],
+                    "lastPrompt": said.0,
+                    "lastText": said.1,
                     "launchedMs": session.launched_ms,
                 })
             })
@@ -175,11 +192,98 @@ fn state(app: &AppHandle) -> Value {
     json!({"sessions": sessions, "asks": asks, "pc": pc()})
 }
 
+type Words = std::collections::HashMap<String, (String, String)>;
+
+fn words(app: &AppHandle) -> Words {
+    static CACHE: Mutex<Option<(Instant, Words)>> = Mutex::new(None);
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let cached = CACHE.lock().unwrap().clone();
+    let stale = cached.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(20));
+    if stale && !BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let desktop = app.state::<DesktopState>();
+            let lookups: Vec<(String, crate::Lookup)> = live_sessions(&desktop)
+                .iter()
+                .map(|session| (session.id.clone(), crate::Lookup::of(&desktop, session)))
+                .collect();
+            let conversations: Vec<(String, String)> =
+                lookups.into_iter().filter_map(|(id, lookup)| lookup.run().map(|conversation| (id, conversation))).collect();
+            let history = crate::history::history(3, &crate::history_roots());
+            let found: Words = conversations
+                .into_iter()
+                .filter_map(|(id, conversation)| {
+                    let summary = history.sessions.iter().find(|summary| summary.id == conversation)?;
+                    Some((id, (summary.last_prompt.clone(), summary.last_text.clone())))
+                })
+                .collect();
+            *CACHE.lock().unwrap() = Some((Instant::now(), found));
+            BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+    cached.map(|(_, words)| words).unwrap_or_default()
+}
+
+static PHONE_SIZED: Mutex<Option<std::collections::HashMap<String, (u16, u16, Instant)>>> = Mutex::new(None);
+const PHONE_GRACE: Duration = Duration::from_secs(45);
+
 fn screen(app: &AppHandle, id: &str, from: u64) -> Result<Value, String> {
     let desktop = app.state::<DesktopState>();
     let terminal_id = terminal_of(&desktop, id)?;
+    if let Some((_, _, seen)) = PHONE_SIZED.lock().unwrap().get_or_insert_default().get_mut(&terminal_id) {
+        *seen = Instant::now();
+    }
     let tail = desktop.terminals.lock().unwrap().tail(&terminal_id, from).ok_or("that session has ended")?;
     serde_json::to_value(tail).map_err(|error| error.to_string())
+}
+
+fn fit(app: &AppHandle, body: &Value) -> Result<Value, String> {
+    let desktop = app.state::<DesktopState>();
+    let terminal_id = terminal_of(&desktop, body["id"].as_str().unwrap_or_default())?;
+    let size = |key: &str, low: u16, high: u16| {
+        body[key].as_u64().and_then(|value| u16::try_from(value).ok()).filter(|value| (low..=high).contains(value))
+    };
+    let (Some(cols), Some(rows)) = (size("cols", 20, 200), size("rows", 8, 120)) else {
+        return Err("cols must be 20 to 200 and rows 8 to 120".into());
+    };
+    let mut terminals = desktop.terminals.lock().unwrap();
+    let (was_cols, was_rows, _) = terminals.size_and_quiet(&terminal_id).ok_or("that session has ended")?;
+    let mut sized = PHONE_SIZED.lock().unwrap();
+    let entry = sized.get_or_insert_default().entry(terminal_id.clone()).or_insert((was_cols, was_rows, Instant::now()));
+    entry.2 = Instant::now();
+    terminals.resize(&terminal_id, cols, rows).map_err(|error| error.to_string())?;
+    Ok(json!({"ok": true}))
+}
+
+fn release(app: &AppHandle, body: &Value) -> Result<Value, String> {
+    let desktop = app.state::<DesktopState>();
+    let terminal_id = terminal_of(&desktop, body["id"].as_str().unwrap_or_default())?;
+    let back = PHONE_SIZED.lock().unwrap().get_or_insert_default().remove(&terminal_id);
+    if let Some((cols, rows, _)) = back {
+        let _ = desktop.terminals.lock().unwrap().resize(&terminal_id, cols, rows);
+    }
+    Ok(json!({"ok": true}))
+}
+
+fn restore_forgotten(app: &AppHandle) {
+    let gone: Vec<(String, u16, u16)> = {
+        let mut sized = PHONE_SIZED.lock().unwrap();
+        let sized = sized.get_or_insert_default();
+        let gone: Vec<(String, u16, u16)> = sized
+            .iter()
+            .filter(|(_, (_, _, seen))| seen.elapsed() > PHONE_GRACE)
+            .map(|(id, (cols, rows, _))| (id.clone(), *cols, *rows))
+            .collect();
+        for (id, _, _) in &gone {
+            sized.remove(id);
+        }
+        gone
+    };
+    let desktop = app.state::<DesktopState>();
+    let mut terminals = desktop.terminals.lock().unwrap();
+    for (id, cols, rows) in gone {
+        let _ = terminals.resize(&id, cols, rows);
+    }
 }
 
 fn terminal_of(desktop: &DesktopState, id: &str) -> Result<String, String> {
