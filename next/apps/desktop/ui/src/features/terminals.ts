@@ -319,6 +319,7 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
   let renderedKey = "";
   let observer: ResizeObserver | null = null;
   let refitQueued = false;
+  let restoreAfterFit = false;
   /** The session just launched from the ＋ pane — its tile enters the wall glowing. */
   let bornSession: string | null = null;
   let snapshot: TerminalsProject[] = [];
@@ -551,16 +552,20 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
     paintTermBar();
   };
 
-  const queueRefit = (): void => {
+  const queueRefit = (focus = false): void => {
+    restoreAfterFit ||= focus;
     if (refitQueued) return;
     refitQueued = true;
     requestAnimationFrame(() => {
       refitQueued = false;
-      if (!openState) return;
+      const restore = restoreAfterFit;
+      restoreAfterFit = false;
+      if (!openState || activePinned !== null) return;
       // Width first, then fit: an `auto` wall can gain or lose a column on resize, which changes
       // which tile has to stretch — and a pane fitted before that measures the wrong box.
       stretchLastRow();
       events.refit();
+      if (restore) restoreFocus();
     });
   };
   const onWindowResize = (): void => queueRefit();
@@ -578,8 +583,9 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
   /** Keyed on the ACTIVE tab's slice, not the whole portfolio — switching tabs must look like
    *  the session set changed even though no session actually opened or closed. Reports are NOT
    *  in the key: a notice lies over the grid, so posting one costs no rebuild. */
-  const sessionKey = (projects: TerminalsProject[]): string =>
-    `${currentTab().id}|` + activeSessions(projects).map(({ session }) => session.id).join(",");
+  const sessionKey = (cells: Cell[]): string =>
+    JSON.stringify([currentTab().id, cells.map(({ p, session }) =>
+      [p.id, p.name, p.path, session.id, session.kind, session.title])]);
 
   const flatSessions = (
     projects: TerminalsProject[],
@@ -657,7 +663,6 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
       }
     }
     if (dropped) saveNames();
-    saveTabs();
   };
 
   /** A tab that HELD terminals and has lost its last one is over — it closes itself, so the
@@ -758,35 +763,33 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
   const activeSessions = (
     projects: TerminalsProject[],
   ): Array<{ p: TerminalsProject; session: Session }> => {
-    const joined = [...currentTab().sessionIds];
-    const rank = new Map(joined.map((id, at) => [id, at]));
-    const ordered = flatSessions(projects)
-      .filter(({ session }) => rank.has(session.id))
-      .sort((a, b) => rank.get(a.session.id)! - rank.get(b.session.id)!);
-    return tabbed() ? byProject(ordered) : ordered;
-  };
-
-  /** The tabs layout keeps a project's terminals side by side under one header. Projects keep
-   *  the order they first joined in, and terminals keep their order inside a project. */
-  const byProject = <T extends { p: TerminalsProject }>(cells: T[]): T[] => {
-    const firstAt = new Map<string, number>();
-    cells.forEach(({ p }, at) => {
-      if (!firstAt.has(p.id)) firstAt.set(p.id, at);
-    });
-    return cells
-      .map((cell, at) => ({ cell, at }))
-      .sort((a, b) => firstAt.get(a.cell.p.id)! - firstAt.get(b.cell.p.id)! || a.at - b.at)
-      .map(({ cell }) => cell);
+    const ids = currentTab().sessionIds;
+    const cells = new Map<string, Cell>();
+    for (const p of projects) {
+      for (const session of p.sessions) {
+        if (ids.has(session.id)) cells.set(session.id, { p, session });
+      }
+    }
+    const grouped = tabbed();
+    const groups = new Map<string, Cell[]>();
+    for (const id of ids) {
+      const cell = cells.get(id);
+      if (!cell) continue;
+      const key = grouped ? cell.p.id : "";
+      const group = groups.get(key);
+      if (group) group.push(cell);
+      else groups.set(key, [cell]);
+    }
+    return [...groups.values()].flat();
   };
 
   /** The cells on the page being looked at. Everything that means "on screen right now" —
    *  ⌘W's target, the ＋ seat's page, the zoom — reads this, not the raw session list. */
   const visibleSessions = (): Cell[] => {
-    if (tabbed()) {
-      const shown = shownId();
-      return activeSessions(snapshot).filter(({ session }) => session.id === shown);
-    }
-    return activeSessions(snapshot).slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+    const all = activeSessions(snapshot);
+    if (!tabbed()) return all.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+    const shown = shownId(all);
+    return all.filter(({ session }) => session.id === shown);
   };
 
   const tabbed = (): boolean => termLayout() === "tabs";
@@ -808,10 +811,9 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
    * The one terminal the tabs layout shows: the tab's remembered one, else its first. Null while
    * the ＋ picker has the stage, or the tab is empty.
    */
-  const shownId = (): string | null => {
+  const shownId = (all = activeSessions(snapshot)): string | null => {
     const tab = currentTab();
     if (tab.plusOpen) return null;
-    const all = activeSessions(snapshot);
     if (!all.length) return null;
     const want = focusedSession ?? tab.focused;
     return all.some(({ session }) => session.id === want) ? want : all[0].session.id;
@@ -819,23 +821,34 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
 
   /** Put one terminal of this tab on screen in the tabs layout, or the caret in it on the grid. */
   const showTerminal = (sessionId: string): void => {
-    if (!activeSessions(snapshot).some(({ session }) => session.id === sessionId)) return;
+    const all = activeSessions(snapshot);
+    const at = all.findIndex(({ session }) => session.id === sessionId);
+    if (at < 0) return;
     if (tabbed()) {
-      const changed = sessionId !== shownId();
+      const previous = wall.querySelector<HTMLElement>(".term-tile");
       currentTab().plusOpen = false;
       plusPicked = null;
       plusQuery = "";
       zoomed = null;
+      if (!previous) {
+        focusedSession = currentTab().focused = sessionId;
+        buildWall(snapshot, all);
+      } else if (previous.dataset.session !== sessionId) {
+        const { p, session } = all[at];
+        events.park();
+        previous.replaceWith(buildTile(p, session, at + 1));
+        paintSkills(session);
+        queueRefit(true);
+      }
       setFocused(sessionId);
-      if (changed || !wall.querySelector(".term-tile")) buildWall(snapshot);
-      else paintTermBar();
+      revealTab();
       events.focusPane(sessionId);
       return;
     }
-    const wanted = pageOf(sessionId);
+    const wanted = Math.floor(at / PAGE_SIZE);
     if (wanted !== page) {
       page = wanted;
-      buildWall(snapshot);
+      buildWall(snapshot, all);
     }
     setFocused(sessionId);
     events.focusPane(sessionId);
@@ -932,6 +945,10 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
 
   const switchTab = (index: number): void => {
     if (index === activeTab && activePinned === null) return;
+    const resume = index === activeTab && renderedKey === sessionKey(activeSessions(snapshot)) &&
+      builtLayout === termLayout() && !wall.classList.contains("is-zoomed") &&
+      !currentTab().plusOpen && !wall.querySelector(".term-plus") &&
+      (!tabbed() || termBar.childElementCount > 0);
     activeTab = index;
     localStorage.setItem(lastTabKey,currentTab().id);
     activePinned = null;
@@ -943,10 +960,14 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
     // caret would be restored onto a pane that isn't on screen.
     focusedSession = currentTab().focused;
     page = 0; // set first: pageOf() falls back to `page` when the id is gone, and 0 is the
-    if (focusedSession) page = pageOf(focusedSession); // right fallback for a tab we just entered
+    if (focusedSession && !tabbed()) page = pageOf(focusedSession);
     paintTabs();
     paintSide();
-    buildWall(snapshot);
+    if (resume) {
+      updateWallStates();
+      paintNotices();
+      queueRefit(true);
+    } else buildWall(snapshot);
   };
 
   /** The strip's own coordinate: pinned tabs, then terminal tabs. This is what the ⌘-digit
@@ -1036,7 +1057,7 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
     termBar?.querySelectorAll<HTMLElement>(".term-ttab").forEach((tab) => {
       const on = tab.dataset.session === focusedSession && !currentTab().plusOpen;
       tab.classList.toggle("is-active", on);
-      tab.setAttribute("aria-selected", String(on));
+      if (tab.getAttribute("aria-selected") !== String(on)) tab.setAttribute("aria-selected", String(on));
     });
     paintRunLauncher();
   };
@@ -1094,7 +1115,7 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
   const cycleTerminal = (delta: number): void => {
     const all = activeSessions(snapshot);
     if (!all.length) return;
-    const from = tabbed() ? shownId() : (zoomed ?? focusedSession);
+    const from = tabbed() ? shownId(all) : (zoomed ?? focusedSession);
     const at = all.findIndex(({ session }) => session.id === from);
     const index =
       at < 0
@@ -1651,12 +1672,14 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
   /** Re-colour the dots in place. A status tick must not rebuild either row. */
   const paintTermBarStates = (): void => {
     if (!tabsBar) return;
-    termBar?.querySelectorAll<HTMLElement>(".term-ttab").forEach((tab) => {
-      const phase = phaseFor(tab.dataset.session ?? "");
-      tab.classList.toggle("is-work", phase === "work");
-      tab.classList.toggle("is-ask", phase === "ask");
-      tab.classList.toggle("is-dead", phase === "dead");
-    });
+    if (activePinned === null) {
+      termBar?.querySelectorAll<HTMLElement>(".term-ttab").forEach((tab) => {
+        const phase = phaseFor(tab.dataset.session ?? "");
+        tab.classList.toggle("is-work", phase === "work");
+        tab.classList.toggle("is-ask", phase === "ask");
+        tab.classList.toggle("is-dead", phase === "dead");
+      });
+    }
     tabsBar.querySelectorAll<HTMLElement>(".terms-tab[data-tab]").forEach((button) => {
       const tab = tabs.find((entry) => entry.id === button.dataset.tab);
       const phases = [...(tab?.sessionIds ?? [])].map(phaseFor);
@@ -1724,8 +1747,8 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
       termBar.replaceChildren();
       return;
     }
-    const shown = shownId();
     const ordered = activeSessions(snapshot);
+    const shown = shownId(ordered);
     const projectOf = new Map(ordered.map(({ p, session }) => [session.id, p.id]));
     // Two shells in one project both say "Shell" — number the repeats so each tab is its own.
     const seen = new Map<string, number>();
@@ -1842,28 +1865,28 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
       `${above} or ${down} walk the tabs above · ${chordText("term.select")} jumps to one`;
     const filler = make("span", "term-ttabs-fill");
     // The tabs layout hides the tile head, so its one tool worth keeping moves up here.
-    const extras: HTMLElement[] = [];
-    const current = ordered.find(({ session }) => session.id === shown);
-    if (
-      current &&
-      events.skills &&
-      !events.isExited(current.session.id) &&
-      (current.session.kind === "claude" || current.session.kind === "codex")
-    ) {
-      const skills = make("button", "term-ttabs-skills");
-      (skills as HTMLButtonElement).type = "button";
-      skills.textContent = "Skills";
-      skills.title = `${current.session.kind} session skills and shared workflows`;
-      skills.addEventListener("click", () => events.skills?.(current.session.id));
-      extras.push(skills);
-    }
-    // The row is a grid so every tab gets the same width whatever its label says: equal tabs
-    // read as one calm row.
     const columns = cells.map(() => "minmax(120px, 200px)");
-    termBar.style.gridTemplateColumns = [...columns, "auto", "1fr", ...extras.map(() => "auto")].join(" ");
-    termBar.replaceChildren(...cells, add, filler, ...extras);
+    termBar.style.gridTemplateColumns = [...columns, "auto", "1fr"].join(" ");
+    termBar.replaceChildren(...cells, add, filler);
+    paintSkills(ordered.find(({ session }) => session.id === shown)?.session);
     paintTermBarStates();
-    // Keep the shown tab in view when the row overflows.
+    revealTab();
+  };
+
+  const paintSkills = (session?: Session): void => {
+    termBar.querySelector(".term-ttabs-skills")?.remove();
+    if (!session || !events.skills || events.isExited(session.id) ||
+        (session.kind !== "claude" && session.kind !== "codex")) return;
+    const skills = document.createElement("button");
+    skills.type = "button";
+    skills.className = "term-ttabs-skills";
+    skills.textContent = "Skills";
+    skills.title = `${session.kind} session skills and shared workflows`;
+    skills.addEventListener("click", () => events.skills?.(session.id));
+    termBar.append(skills);
+  };
+
+  const revealTab = (): void => {
     termBar.querySelector<HTMLElement>(".term-ttab.is-active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   };
 
@@ -1904,15 +1927,14 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
    * The final tile takes the empty cells instead: a wider terminal is useful, a void never is.
    */
   const stretchLastRow = (): void => {
-    const cells = [...wall.children] as HTMLElement[];
-    for (const cell of cells) cell.style.removeProperty("grid-column");
+    const last = wall.lastElementChild as HTMLElement | null;
+    if (!last) return;
     const perRow = resolveCols();
-    const spare = cells.length % perRow;
-    const last = cells.at(-1);
+    const spare = wall.childElementCount % perRow;
     // The ＋ seat is already the thing that fills a gap; widening it would make the picker the
     // biggest object on a wall of real work.
-    if (!last || perRow < 2 || spare === 0 || last.classList.contains("term-plus")) return;
-    last.style.gridColumn = `span ${perRow - spare + 1}`;
+    const column = spare && !last.classList.contains("term-plus") ? `span ${perRow - spare + 1}` : "";
+    if (last.style.gridColumn !== column) last.style.gridColumn = column;
   };
 
   const paintCols = (group: HTMLElement): void => {
@@ -1964,14 +1986,13 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
   const paintRunLauncher = (): void => {
     if (!openState || !runLauncher) return;
     const session = activePinned === null ? aimed() : null;
-    const project = snapshot.find((project) => project.sessions.some((item) => item.id === session));
+    const project = session && snapshot.find((project) => project.sessions.some((item) => item.id === session));
     const view = project ? events.runView(project.id) : null;
     runLauncher.hidden = !project || !view;
     if (!project || !view) return;
     if (runLauncher.dataset.project !== project.id) {
       runLauncher.dataset.project = project.id;
       const name = make("b", "terms-launch-name");
-      name.textContent = project.name;
       const go = document.createElement("button");
       go.type = "button";
       go.className = "pt-go terms-launch-go";
@@ -1983,15 +2004,20 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
       note.addEventListener("click", () => events.runOpen(project.id));
       runLauncher.replaceChildren(name, events.runTargetPicker(project.id), go, note);
     }
+    const name = runLauncher.querySelector<HTMLElement>(".terms-launch-name")!;
+    if (name.textContent !== project.name) name.textContent = project.name;
     const go = runLauncher.querySelector<HTMLButtonElement>(".terms-launch-go")!;
-    go.innerHTML = `${icon("play")}<span>${view.live ? "Rerun app" : "Run app"}</span>`;
-    go.title = view.live
+    const label = view.live ? "Rerun app" : "Run app";
+    if (go.textContent !== label) go.innerHTML = `${icon("play")}<span>${label}</span>`;
+    const title = view.live
       ? `Hot restart, or rebuild if it has none · ${chordText("app.runApp")} · fresh build ${chordText("app.runFresh")}`
       : `Build on the selected target · ${chordText("app.runApp")}`;
-    go.disabled = view.busy;
+    if (go.title !== title) go.title = title;
+    if (go.disabled !== view.busy) go.disabled = view.busy;
     const note = runLauncher.querySelector<HTMLButtonElement>(".terms-launch-note")!;
-    note.textContent = view.error ?? (view.capacity ? "Simulator limit reached · open Runs" : "");
-    note.hidden = !note.textContent;
+    const message = view.error ?? (view.capacity ? "Simulator limit reached · open Runs" : "");
+    if (note.textContent !== message) note.textContent = message;
+    if (note.hidden !== !message) note.hidden = !message;
   };
 
   const paintRunBar = (): void => {
@@ -2002,7 +2028,7 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
     const showing = runs.length > 0 && !onRunsTab;
     const key = showing
       ? runs
-          .map((r) => `${r.project}|${r.instance}|${r.name}|${r.view.state}|${r.view.busy}|${r.view.ms}|${r.view.device}|${r.view.kind}`)
+          .map((r) => `${r.session}|${r.project}|${r.instance}|${r.name}|${r.view.state}|${r.view.busy}|${r.view.ms}|${r.view.device}|${r.view.kind}|${r.view.error}|${r.view.canAddInstance}`)
           .join("~")
       : "";
     if (key === runBarKey) return;
@@ -2781,15 +2807,17 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
     void events.cwdOf(sessionId).then((path) => {
       const leaf = path?.split("/").filter(Boolean).pop() ?? null;
       if (!leaf) return;
+      const session = flatSessions(snapshot).find(({ session: s }) => s.id === sessionId)?.session;
+      const before = session && tagOf(session);
       folders.set(sessionId, leaf);
+      if (!session || !openState || before === tagOf(session)) return;
       // The tile may be off-page or already gone. Repainting the label in place is the whole
       // update — a rebuild here would tear down live panes for a word.
       const tag = wall.querySelector<HTMLElement>(
         `.term-tile[data-session="${CSS.escape(sessionId)}"] .term-title`,
       );
-      const session = flatSessions(snapshot).find(({ session: s }) => s.id === sessionId)?.session;
-      if (tag && session) tag.textContent = tagOf(session);
-      if (tabbed()) paintTermBar();
+      if (tag) tag.textContent = tagOf(session);
+      if (tabbed() && currentTab().sessionIds.has(sessionId)) paintTermBar();
     });
   };
 
@@ -3149,14 +3177,13 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
 
   /** (Re)build the grid and adopt every pane, ＋ pane last. The one expensive path — sync()
    *  only comes here when the set of sessions actually changed. */
-  const buildWall = (projects: TerminalsProject[]): void => {
-    renderedKey = sessionKey(projects);
+  const buildWall = (projects: TerminalsProject[], all = activeSessions(projects)): void => {
+    renderedKey = sessionKey(all);
     // Park every pane under the deck first: replaceChildren() would otherwise detach the
     // mounts of tiles that are not on this page and their screens would leave the DOM.
     events.park();
     wall.replaceChildren();
 
-    const all = activeSessions(projects);
     if (zoomed && !all.some(({ session }) => session.id === zoomed)) zoomed = null;
     // An empty tab has nowhere else to show the picker, so it's forced open; otherwise the
     // wall only spends a cell on it when the header's ＋ button was actually clicked.
@@ -3173,7 +3200,7 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
 
     if (tabsLayout) {
       // One terminal on the stage, or the picker in its place. The rest stay parked and live.
-      const shown = showPlus ? null : shownId();
+      const shown = showPlus ? null : shownId(all);
       const at = all.findIndex(({ session }) => session.id === shown);
       if (at >= 0) {
         const { p, session } = all[at];
@@ -3206,35 +3233,23 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
     // Guarded on the value, so an unchanged layout is not written.
     saveTabs();
 
-    // Fit only after the grid has laid out — fitting into unmeasured cells measures zero.
-    requestAnimationFrame(() => {
-      stretchLastRow();
-      events.refit();
-      // Last: the ＋ pane's own rAF (queued during the build above, so it runs first) may have
-      // claimed the caret, and restoreFocus() stands down when it did.
-      restoreFocus();
-    });
+    queueRefit(true);
   };
 
   /** The cheap path: ended-state in place. Panes never move; the ＋ pane keeps its scene. */
-  const updateWallStates = (projects: TerminalsProject[]): void => {
+  const updateWallStates = (): void => {
     paintTermBarStates();
-    for (const p of projects) {
-      for (const session of p.sessions) {
-        const tile = wall.querySelector<HTMLElement>(
-          `.term-tile[data-session="${CSS.escape(session.id)}"]`,
-        );
-        if (!tile) continue;
-        const dead = events.isExited(session.id);
-        tile.classList.toggle("is-dead", dead);
-        const ended = tile.querySelector<HTMLElement>(".term-ended");
-        if (ended) ended.hidden = !dead;
-        // This is the path a status tick takes — a turn starting or ending never changes the
-        // session list, so the wall is never rebuilt for one. The dot has to be painted here or
-        // it is painted never.
-        paintPhase(tile, session.id, dead);
-        paintTileMemory(tile, session.id, dead);
+    for (const tile of wall.querySelectorAll<HTMLElement>(".term-tile")) {
+      const id = tile.dataset.session!;
+      const dead = events.isExited(id);
+      if (dead !== tile.classList.contains("is-dead") && tabbed()) {
+        paintSkills(flatSessions(snapshot).find(cell => cell.session.id === id)?.session);
       }
+      tile.classList.toggle("is-dead", dead);
+      const ended = tile.querySelector<HTMLElement>(".term-ended");
+      if (ended && ended.hidden !== !dead) ended.hidden = !dead;
+      paintPhase(tile, id, dead);
+      paintTileMemory(tile, id, dead);
     }
     paintMeter();
     // The icon set can change (project added/renamed) — refresh an IDLE ＋ pane only when it
@@ -3315,7 +3330,7 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
       paintTabs();
       updateLive(projects);
       applyCols(savedCols());
-      buildWall(projects);
+      if (activePinned === null) buildWall(projects);
       paintSide();
 
       // The wall's box changes with the window and the sidebar; every change re-fits panes.
@@ -3346,9 +3361,16 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
       // the wall, not on the next click.
       const swept = reap();
       updateLive(projects);
-      if (swept || sessionKey(projects) !== renderedKey) paintTabs();
-      if (swept || sessionKey(projects) !== renderedKey) buildWall(projects);
-      else updateWallStates(projects);
+      const before = savedTabsJson;
+      saveTabs();
+      if (swept || before !== savedTabsJson) paintTabs();
+      if (activePinned !== null) {
+        paintTermBarStates();
+        return;
+      }
+      const cells = activeSessions(projects);
+      if (swept || sessionKey(cells) !== renderedKey) buildWall(projects, cells);
+      else updateWallStates();
     },
 
     clear() {
@@ -3446,7 +3468,7 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
     },
 
     paintMemory() {
-      if (!openState) return;
+      if (!openState || activePinned !== null) return;
       wall.querySelectorAll<HTMLElement>(".term-tile").forEach((tile) => {
         const id = tile.dataset.session ?? "";
         paintTileMemory(tile, id, events.isExited(id));

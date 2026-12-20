@@ -1511,19 +1511,15 @@ export class TerminalDeck {
   parkAll(): void {
     this.closeSearch(false);
     for (const pane of this.panes.values()) {
-      pane.mount.hidden = true;
-      this.host.appendChild(pane.mount);
+      if (!pane.mount.hidden) pane.mount.hidden = true;
+      if (pane.mount.parentElement !== this.host) this.host.appendChild(pane.mount);
     }
   }
 
   /** Leave the wall: pull every screen back under the deck host, hidden, and hand control back to
    *  show(). The caller then calls show() to restore the selected session. */
   reclaimAll(): void {
-    this.closeSearch(false);
-    for (const pane of this.panes.values()) {
-      pane.mount.hidden = true;
-      this.host.appendChild(pane.mount);
-    }
+    this.parkAll();
     this.overviewActive = false;
     this.visible = null;
   }

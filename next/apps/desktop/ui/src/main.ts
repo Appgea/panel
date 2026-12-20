@@ -3996,7 +3996,7 @@ async function boot(): Promise<void> {
     jump: (projectId, sessionId) => jumpToSession(projectId, sessionId),
     isExited: (sessionId) => exited.has(sessionId),
   });
-  runner.onChange(syncProjectTerminals);
+  runner.onChange(syncProjectTerminals, () => projectTerminalVisible() ? active : null);
   runner.onChange(pushRunBar);
   const terminalZone = el("terminalZone");
   projectTerminals = mountProjectTerminals(terminalsTabPane, {

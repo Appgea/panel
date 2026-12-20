@@ -204,7 +204,7 @@ export type RunnerHandle = {
   /** Every active or failed run, for the workspace build bar. Screen up or not. */
   liveRuns(): LiveRun[];
   /** Fires on every run-state change, screen up or not. */
-  onChange(listener: () => void): void;
+  onChange(listener: () => void, logProject?: () => string | null): void;
 };
 
 /** Everything known about ONE run. Keyed by session, not by project: an app normally has exactly
@@ -314,10 +314,16 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
   const retryPicks = new Map<string, string>();
   const AUTO = "";
   let snapshot: RunnerProject[] = [];
+  let projectKey = "";
+  const chips = (p: RunnerProject) =>
+    p.sessions.map(s => [s.id, s.kind, s.title, events.isExited(s.id)]);
+  const projectsKey = (projects: RunnerProject[]): string =>
+    JSON.stringify(projects.map(p => [p.id, p.name, p.exists, chips(p)]));
   /** Last card the human interacted with, by session; ⌘W and ⌘. use it when several are running. */
   let activeRun: string | null = null;
   let deck: HTMLElement;
-  let launcher: HTMLElement;
+  const launcher = make("div", "run-launcher");
+  const noMatch = make("div", "run-launch-none");
   let openCount: HTMLElement;
   let queueCount: HTMLElement;
   let searchQuery = "";
@@ -361,6 +367,9 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
     return [...(logs.get(session) ?? []), current].join("\n");
   };
 
+  const hasOutput = (session: string): boolean =>
+    !!logs.get(session)?.length || !!partial.get(session);
+
   const paintLog = (session: string): void => {
     if (!openState) return;
     const pre = deck.querySelector<HTMLElement>(`[data-run="${CSS.escape(session)}"] .run-log`);
@@ -370,18 +379,30 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
     if (pinned) pre.scrollTop = pre.scrollHeight;
   };
 
+  const watchers: Array<{ notify: () => void; logProject?: () => string | null }> = [];
   const scheduleLogPaint = (session: string): void => {
+    const project = runs.get(session)?.project;
+    if (!project) return;
+    if (!(openState && openLogs.has(session)) &&
+        !watchers.some(watch => watch.logProject?.() === project)) return;
     dirtyLogs.add(session);
     if (logPaintFrame) return;
     logPaintFrame = requestAnimationFrame(() => {
       logPaintFrame = 0;
-      for (const dirty of dirtyLogs) paintLog(dirty);
+      if (openState) {
+        for (const dirty of dirtyLogs) if (openLogs.has(dirty)) paintLog(dirty);
+      }
+      for (const watch of watchers) {
+        const id = watch.logProject?.();
+        const run = id && runOf(id);
+        if (run && dirtyLogs.has(run.session)) watch.notify();
+      }
       dirtyLogs.clear();
-      for (const watch of watchers) watch();
     });
   };
 
   const appendLog = (session: string, data: string): void => {
+    const lateFailure = openState && runs.get(session)?.state === "failed" && !hasOutput(session);
     const cleaned = data
       .replace(/\u001b\][^\u0007\u001b]*(\u0007|\u001b\\)/g, "") // OSC (titles etc.)
       .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "") // CSI (colour, cursor)
@@ -389,11 +410,15 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
     const parts = ((partial.get(session) ?? "") + cleaned).split("\n");
     partial.set(session, (parts.pop() ?? "").slice(-LOG_LINE_CAP));
     const lines = logs.get(session) ?? [];
-    for (const raw of parts) {
-      lines.push(raw.slice(raw.lastIndexOf("\r") + 1).trimEnd().slice(-LOG_LINE_CAP));
+    const keep = Math.max(0, LOG_CAP - parts.length);
+    if (lines.length > keep) lines.splice(0, lines.length - keep);
+    for (let i = Math.max(0, parts.length - LOG_CAP); i < parts.length; i++) {
+      const raw = parts[i];
+      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+      lines.push(line.slice(line.lastIndexOf("\r") + 1).trimEnd().slice(-LOG_LINE_CAP));
     }
-    if (lines.length > LOG_CAP) lines.splice(0, lines.length - LOG_CAP);
     logs.set(session, lines);
+    if (lateFailure && hasOutput(session)) return build();
     // Repaint once per frame while a build streams many chunks.
     scheduleLogPaint(session);
   };
@@ -502,11 +527,6 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
 
   const kindLabel = (projectId: string): string =>
     KIND_LABELS[targets?.get(projectId) ?? "flutter"] ?? "Flutter";
-
-  /** Is there a choice worth showing? A Godot game runs in the engine's own window and a project
-   *  with one target has no decision to make, so the picker is hidden rather than shown offering
-   *  choices that do nothing. */
-  const needsDevice = (projectId: string): boolean => targetsFor(projectId).length > 1;
 
   /** Is there a window to raise for this address? A simulator and an emulator each live inside a
    *  window Panel can bring forward. A phone, Chrome, the Mac and a Godot game do not: the phone
@@ -647,10 +667,6 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
     return `${target.name}${target.booted ? " · in use" : ""}`;
   };
 
-  /** The target SET, not their states. Rebuilding the <select> mid-interaction closes an open
-   *  dropdown under the pointer, so a lease or a booted flag flipping only relabels. */
-  const targetKey = (list: RunTarget[]): string => list.map((t) => t.id).join(",");
-
   const autoDestination = (projectId: string): { label: string; title: string } => {
     const simulator = bound.get(projectId);
     if (simulator) {
@@ -737,22 +753,23 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
   };
 
   /** Keep disconnected selections visible. Reconnecting and refreshing restores the same pick. */
-  const paintDevice = (card: HTMLElement, p: Pick<RunnerProject, "id">, enabled: boolean): void => {
+  const paintDevice = (card: HTMLElement, p: Pick<RunnerProject, "id">, inline: boolean): void => {
     const select = card.querySelector<HTMLSelectElement>(".run-device")!;
-    select.hidden = !enabled;
     const list = targetsFor(p.id);
+    select.hidden = !inline && list.length <= 1;
     const wanted = picks.get(p.id);
-    const own = `${bound.get(p.id) ?? ""}|${androidBound.get(p.id) ?? ""}`;
+    const destination = autoDestination(p.id);
+    const key = JSON.stringify([list.map(t => [t.id, t.family, t.runtime]), destination.label, wanted]);
 
     // The binding is part of the key: the app's device is named in the Auto option, so a project
     // that has just earned one has to relist rather than keep saying "fresh simulator".
-    if (select.dataset.v !== `${targetKey(list)}|${own}|${wanted ?? ""}`) {
-      select.dataset.v = `${targetKey(list)}|${own}|${wanted ?? ""}`;
+    if (select.dataset.v !== key) {
+      select.dataset.v = key;
       const auto = document.createElement("option");
       auto.value = AUTO;
       // Auto is not a lottery once an app has a device: say which one, so the default reads as
       // "back to its simulator" rather than "somewhere new".
-      auto.textContent = autoDestination(p.id).label;
+      auto.textContent = destination.label;
       select.replaceChildren(auto);
       // Grouped by family first, then by runtime inside the simulator families. Family is the
       // heading that matters: choosing between an iPad and Chrome is a different decision from
@@ -782,17 +799,15 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
         select.append(missing);
       }
     } else {
-      for (const target of list) {
-        const option = select.querySelector<HTMLOptionElement>(
-          `option[value="${CSS.escape(target.id)}"]`,
-        );
-        if (option) {
-          option.textContent = optionLabel(target);
-          option.disabled = target.heldBy !== null;
-        }
-      }
+      const options = select.options;
+      list.forEach((target, index) => {
+        const option = options[index + 1];
+        const label = optionLabel(target);
+        if (option.textContent !== label) option.textContent = label;
+        if (option.disabled !== (target.heldBy !== null)) option.disabled = target.heldBy !== null;
+      });
     }
-    select.value = picks.get(p.id) ?? AUTO;
+    if (select.value !== (wanted ?? AUTO)) select.value = wanted ?? AUTO;
   };
 
   const projectIcon = (p: RunnerProject): HTMLElement => {
@@ -1036,7 +1051,7 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
     // A row like this has no run of its own. Its output, when there is any, is the tail of the
     // attempt that just died — the app's last session.
     const last = failedRun?.session ?? runOf(p.id)?.session ?? "";
-    const hasLog = !!last && (!!logs.get(last)?.length || !!partial.get(last));
+    const hasLog = !!last && hasOutput(last);
     if (last) row.dataset.run = last;
     row.classList.toggle("is-busy", busy.has(p.id));
     const copy = make("div", "run-attention-copy");
@@ -1103,7 +1118,10 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
           selected,
           (address) => {
             if (failedRun) retryPicks.set(failedRun.session, address);
-            else setPick(p.id, address);
+            else {
+              setPick(p.id, address);
+              paintAll();
+            }
           },
           { purpose: "retry", allowAddress: failedRun?.address },
         ),
@@ -1190,7 +1208,6 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
     tile.dataset.project = p.id;
     tile.dataset.name = p.name.toLocaleLowerCase();
     tile.dataset.platform = targets?.get(p.id) ?? "flutter";
-    tile.classList.toggle("is-busy", busy.has(p.id));
 
     const head = make("div", "run-app-head");
     const copy = make("span", "run-app-copy");
@@ -1204,13 +1221,59 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
     const go = actionButton("run-go", `Run ${p.name}`, "play", () =>
       void act(p.id, async () => { await startRun(p.id, false); }),
     );
-    go.title = `${autoDestination(p.id).title} — ${chordText("app.runApp")}`;
     launch.append(select, go);
     tile.append(head, launch);
     const terms = buildTerminalsRow(p);
     if (terms) tile.append(terms);
-    paintDevice(tile, p, needsDevice(p.id));
     return tile;
+  };
+
+  const appTiles = new Map<string, {
+    tile: HTMLElement;
+    key: string;
+    inventory?: Map<string, string> | null;
+    pick?: string;
+  }>();
+
+  const showLibrary = (projects: RunnerProject[]): void => {
+    if (noMatch.parentElement !== launcher) launcher.replaceChildren(noMatch);
+    const ids = new Set(projects.map(p => p.id));
+    for (const [id, entry] of appTiles) {
+      if (ids.has(id)) continue;
+      entry.tile.remove();
+      appTiles.delete(id);
+    }
+    const shortcut = chordText("app.runApp");
+    let next = launcher.firstElementChild;
+    for (const p of projects) {
+      const key = JSON.stringify([p.name, targets?.get(p.id), chips(p)]);
+      let entry = appTiles.get(p.id);
+      if (!entry || entry.key !== key) {
+        const tile = buildAppTile(p);
+        if (entry) {
+          if (entry.tile === next) next = tile;
+          entry.tile.replaceWith(tile);
+        }
+        entry = { tile, key };
+        appTiles.set(p.id, entry);
+      }
+      const { tile } = entry;
+      tile.classList.toggle("is-busy", busy.has(p.id));
+      const pick = picks.get(p.id);
+      if (entry.inventory !== targets || entry.pick !== pick) {
+        paintDevice(tile, p, false);
+        entry.inventory = targets;
+        entry.pick = pick;
+      }
+      const go = tile.querySelector<HTMLButtonElement>(".run-go")!;
+      const title = `${autoDestination(p.id).title} — ${shortcut}`;
+      if (go.title !== title) go.title = title;
+      if (tile !== next) launcher.insertBefore(tile, next);
+      next = tile.nextElementSibling;
+    }
+    const text = projects.length ? "No apps match this search." : "Every runnable app is already in the deck.";
+    if (noMatch.textContent !== text) noMatch.textContent = text;
+    applyLauncherFilter();
   };
 
   /**
@@ -1234,11 +1297,11 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
     launcher.querySelectorAll<HTMLElement>(".run-app-tile").forEach((tile) => {
       const platform = tile.dataset.platform ?? "";
       const matchesPlatform = platformFilter === "all" || platform === platformFilter;
-      tile.hidden = !matchesPlatform || !matchesQuery(tile.dataset.name ?? "");
+      const hidden = !matchesPlatform || !matchesQuery(tile.dataset.name ?? "");
+      if (tile.hidden !== hidden) tile.hidden = hidden;
       if (!tile.hidden) shown += 1;
     });
-    const none = launcher.querySelector<HTMLElement>(".run-launch-none");
-    if (none) none.hidden = shown > 0;
+    if (noMatch.hidden !== (shown > 0)) noMatch.hidden = shown > 0;
     paintCursor();
   };
 
@@ -1380,10 +1443,8 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
   /** Surfaces outside this screen that mirror run state — currently the project Terminals tab.
    *  They are told on every change, including while the Runs screen is down, because that is
    *  exactly when they are the only thing showing it. */
-  const watchers: Array<() => void> = [];
-
   const paintAll = (): void => {
-    for (const watch of watchers) watch();
+    for (const watch of watchers) watch.notify();
     pruneExternalPickers();
     for (const [picker, projectId] of externalPickers) {
       paintDevice(picker, { id: projectId }, true);
@@ -1593,7 +1654,6 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
 
   const build = (): void => {
     deck.replaceChildren();
-    launcher.replaceChildren();
     // Emulators are open devices too, and the heavier ones. A count that only saw simulators
     // would say "1 open" with three virtual machines on the machine.
     const booted =
@@ -1612,7 +1672,7 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
       deck.append(deckLoading);
       const loading = make("div", "run-none");
       loading.textContent = "Finding runnable apps…";
-      launcher.append(loading);
+      launcher.replaceChildren(loading);
       return;
     }
     const cards = runnable();
@@ -1626,22 +1686,36 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
         <span class="run-deck-empty-mark">${icon("play")}</span>
         <span><b>Nothing running</b><small>Runnable Flutter, Xcode and Godot projects will appear in the app library.</small></span>`;
       deck.append(empty);
-      launcher.append(none);
+      appTiles.clear();
+      launcher.replaceChildren(none);
       return;
     }
 
     // One card per RUN, not per app: an app with a deliberate second instance has two builds,
     // two devices and two Reload buttons, and one card cannot honestly stand for both.
-    const live = cards.flatMap((p) => liveOf(p.id).map((run) => ({ p, run })));
-    const failed = cards.flatMap((p) =>
-      runsOf(p.id).filter((run) => run.state === "failed").map((run) => ({ p, run })),
-    );
-    const attention = cards.filter((p) =>
-      !failed.some(({ p: failedProject }) => failedProject.id === p.id) &&
-      !liveOf(p.id).length &&
-      (queued.has(p.id) || capacityBlocks.has(p.id) || errors.has(p.id)),
-    );
-    for (const { p, run } of live) deck.append(buildLiveCard(p, run));
+    const byProject = new Map<string, Run[]>();
+    for (const run of runs.values()) {
+      if (!isLive(run) && !isFailed(run)) continue;
+      const group = byProject.get(run.project);
+      if (group) group.push(run);
+      else byProject.set(run.project, [run]);
+    }
+    const failed: Array<{ p: RunnerProject; run: Run }> = [];
+    const attention: RunnerProject[] = [];
+    const idle: RunnerProject[] = [];
+    for (const p of cards) {
+      const group = byProject.get(p.id);
+      if (group) {
+        for (const run of group.sort((a, b) => a.instance - b.instance)) {
+          if (run.state === "failed") failed.push({ p, run });
+          else deck.append(buildLiveCard(p, run));
+        }
+      } else if (queued.has(p.id) || capacityBlocks.has(p.id) || errors.has(p.id)) {
+        attention.push(p);
+      } else {
+        idle.push(p);
+      }
+    }
     for (const { p, run } of failed) deck.append(buildAttentionRow(p, "error", run));
     for (const p of attention) {
       const kind: AttentionKind = queued.has(p.id)
@@ -1651,7 +1725,7 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
           : "error";
       deck.append(buildAttentionRow(p, kind));
     }
-    if (!live.length && !failed.length && !attention.length) {
+    if (!deck.childElementCount) {
       const empty = make("div", "run-deck-empty");
       empty.innerHTML = `
         <span class="run-deck-empty-mark">${icon("play")}</span>
@@ -1659,15 +1733,7 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
       deck.append(empty);
     }
 
-    const idle = cards.filter((p) =>
-      !runsOf(p.id).some((run) => isLive(run) || isFailed(run)) &&
-      !queued.has(p.id) && !capacityBlocks.has(p.id) && !errors.has(p.id),
-    );
-    for (const p of idle) launcher.append(buildAppTile(p));
-    const noMatch = make("div", "run-launch-none");
-    noMatch.textContent = idle.length ? "No apps match this search." : "Every runnable app is already in the deck.";
-    launcher.append(noMatch);
-    applyLauncherFilter();
+    showLibrary(idle);
     for (const session of openLogs) paintLog(session);
     applySpotlight();
   };
@@ -1680,6 +1746,7 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
    */
   const applySpotlight = (): void => {
     if (!spotlight) return;
+    launcher.querySelector(".is-spotlit")?.classList.remove("is-spotlit");
     const target =
       (spotlightRun
         ? deck.querySelector<HTMLElement>(`[data-run="${CSS.escape(spotlightRun)}"]`)
@@ -1715,7 +1782,7 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
       capacity: capacityBlocks.get(projectId) ?? null,
       queued: queued.has(projectId),
       instances: liveOf(projectId).length,
-      hasLog: (logs.get(session)?.length ?? 0) > 0 || !!partial.get(session),
+      hasLog: hasOutput(session),
       canAddInstance: canAddInstance(projectId),
       log: () => logText(session),
     };
@@ -1747,10 +1814,14 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
 
   /** Re-read the portfolio as one snapshot. Rust shares device scans across every field. */
   let inventoryRequest: Promise<void> | null = null;
+  let inventoryKey = "";
   const refreshInventory = (): Promise<void> => {
     if (inventoryRequest) return inventoryRequest;
     inventoryRequest = events.inventory().then((inventory) => {
+      const key = JSON.stringify(inventory);
+      if (inventoryKey === key) return;
       absorbInventory(inventory);
+      inventoryKey = key;
       paintAll();
     }).finally(() => { inventoryRequest = null; });
     return inventoryRequest;
@@ -1762,6 +1833,7 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
     open(projects) {
       openState = true;
       snapshot = projects;
+      projectKey = projectsKey(projects);
       host.hidden = false;
 
       const inner = make("div", "run-inner is-enter");
@@ -1839,7 +1911,6 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
         });
         filters.append(button);
       });
-      launcher = make("div", "run-launcher");
       launchSection.append(launchHead, launcher);
 
       inner.append(head, deckSection, launchSection);
@@ -1850,20 +1921,13 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
 
     sync(projects) {
       if (!openState) return;
-      // The key carries the terminals too: a session opened or closed changes what the cards
-      // show, and paintAll() only repaints run state — it never rebuilds a chip row.
-      const key = (list: RunnerProject[]): string =>
-        list.map((p) => `${p.id}:${p.sessions.map((s) => s.id).join(",")}`).join("|");
-      const before = key(snapshot);
-      const membership =
-        projects.map((p) => p.id).join("|") !== snapshot.map((p) => p.id).join("|");
+      const key = projectsKey(projects);
+      if (key === projectKey) return;
+      const membership = projects.length !== snapshot.length ||
+        projects.some((p, index) => p.id !== snapshot[index].id || p.exists !== snapshot[index].exists);
       snapshot = projects;
-      if (membership) {
-        refreshInventory();
-      } else if (key(projects) === before) {
-        paintAll();
-        return;
-      }
+      projectKey = key;
+      if (membership) void refreshInventory();
       paintAll();
     },
 
@@ -2065,8 +2129,8 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
       return out;
     },
 
-    onChange(listener) {
-      watchers.push(listener);
+    onChange(listener, logProject) {
+      watchers.push({ notify: listener, logProject });
     },
 
     onSim(projectId, sessionId, payload) {
@@ -2124,7 +2188,6 @@ export function mountRunner(host: HTMLElement, events: RunnerEvents): RunnerHand
         errors.delete(projectId);
       }
       paintAll();
-      if (openLogs.has(sessionId)) paintLog(sessionId);
       // Shutdown is asynchronous; give Simulator a moment to release the slot, then start the
       // oldest queued project.
       if (state === "stopped" || state === "paused") {
