@@ -1298,6 +1298,10 @@ struct Reopen {
 
 const OPENCODE_DEEPSEEK: &str = "opencode/deepseek-v4.1-flash-free";
 
+/// A launcher's command tab: it closes when its command ends, and a restart does not reopen it, since its
+/// launcher owns it. The PC fleet's slots run here. Why: owner, 2026-12-20, "terminals in one Panel".
+const TASK_KIND: &str = "task";
+
 fn kind_program(kind: &str) -> (&str, Vec<String>) {
     match kind {
         "opencode-kimi-k3" => ("opencode", vec!["--model".into(), "kimi/kimi-k3".into()]),
@@ -1345,7 +1349,17 @@ async fn open_session(
     } else {
         reopen.id.clone().unwrap_or_else(uuid_v4)
     };
-    let (program, model_args) = kind_program(&kind);
+    // A task tab runs a launcher's own command, such as a PC fleet slot: its args are the whole command line.
+    let mut lead = reopen.resume.clone();
+    let (program, model_args) = if kind == TASK_KIND {
+        if lead.is_empty() {
+            return Err("a task tab needs a command after --".into());
+        }
+        (lead.remove(0), Vec::new())
+    } else {
+        let (program, model_args) = kind_program(&kind);
+        (program.to_string(), model_args)
+    };
     let session_id = reopen.id.clone().unwrap_or_else(|| {
         if instance.is_empty() { uuid_v4() } else { instance.clone() }
     });
@@ -1365,7 +1379,7 @@ async fn open_session(
             launch::apply_skill_overrides(&mut wiring, &instance, overrides)?;
         }
         state.ingress.register_agent(&instance, &project, &found.path);
-        let mut args = reopen.resume.clone();
+        let mut args = lead;
         args.extend(model_args);
         args.extend(wiring.args);
         spec = spec
@@ -1613,6 +1627,9 @@ async fn restore_wall(
         .collect();
     let mut out = Vec::new();
     for saved in wall.sessions {
+        if saved.kind == TASK_KIND {
+            continue;
+        }
         let exact = saved
             .conversation
             .clone()

@@ -17,7 +17,7 @@ Bound to `127.0.0.1:<ephemeral>`; the port is in `~/.appgeapanel/ingress-port` a
 | `POST /panel/emit` | `{instance?, cwd?, project?, type, payload}` | `{id, routed:bool}` | `panel_mcp.py` (`panel_emit`, `send_to_user`), `panel_send.py` |
 | `POST /panel/ask` | `{instance, spec, timeout?}` (timeout seconds, default **280**, min 1) | the answer object; `{"timeout":true}` on expiry; `{"error":"no project is bound to this agent"}` if unroutable (fails fast, no hang) | `panel_mcp.py` (`ask_user`) |
 | `POST /panel/answer` | `{qid, value}` | `{ok:bool}` | tooling/tests (the app itself uses the `answer_ask` Tauri command) |
-| `POST /panel/session/open` | `{kind?="claude", project?, cwd?, title?, prompt?, remote_control?, args?:[str], env?:{str:str}}`, JSON only | `{ok, id, project, title, url?}` | `panel_session.py open` |
+| `POST /panel/session/open` | `{kind?="claude", project?, cwd?, title?, prompt?, remote_control?, args?:[str], env?:{str:str}}`, JSON only. `kind:"task"` runs `args` as the command, closes on exit, is not restored | `{ok, id, project, title, url?}` | `panel_session.py open` |
 | `POST /panel/session/rc` | `{instance?, pid?}`, JSON only | `{ok, url}`, `url` null when no link showed in 10 s | `panel_session.py rc` |
 
 **Routing** (`emit` / `hook`): exact `instance` → else deepest registered project root containing `cwd`.

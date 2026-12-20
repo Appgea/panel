@@ -11,6 +11,8 @@ with Remote Control on, named after the title, and prints its link.
 `rc` types /remote-control into the claude this script runs under and prints the link. It works
 mid-turn, and a second run changes nothing. Only a claude in a Panel terminal can be reached.
 Text half-typed in that prompt box would be sent with it, so use it when the owner is not typing there.
+`--kind task` runs a launcher's own command instead of an agent: everything after -- is the command line.
+The tab closes when the command ends, and a restart does not reopen it. The PC fleet's slots run so.
 Prints Panel's JSON reply. Exits 1 when Panel refused or is not running.
 Why: owner, 2026-11-17, "in case of need I want you to be able to run /rc", and sessions opened for him.
 """

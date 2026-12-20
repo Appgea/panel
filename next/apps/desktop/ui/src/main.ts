@@ -3686,7 +3686,9 @@ async function boot(): Promise<void> {
         here.sessions.some((s) => s.id === sessionId),
       );
       if (!owner) return;
-      if (sessionById(sessionId)?.kind === "fleet") return void closeSession(sessionId);
+      // A fleet unit or a launcher's task tab ends with its work: its launcher keeps the log.
+      const kind = sessionById(sessionId)?.kind;
+      if (kind === "fleet" || kind === "task") return void closeSession(sessionId);
       owner.running =owner.sessions.some((s) => isAgentKind(s.kind) && !exited.has(s.id));
       if (owner.project.id === active) {
         showSessions();
