@@ -211,6 +211,7 @@ fn words(app: &AppHandle) -> Words {
                     let engine = crate::kind_program(&session.kind).0;
                     let conversation = match known.get(&session.instance) {
                         Some(conversation) => conversation.clone(),
+                        None if engine == "claude" => session.resumed.clone().or_else(|| newest_claude(&session.cwd))?,
                         None => crate::history::live_conversation(
                             engine,
                             &session.cwd,
@@ -398,6 +399,18 @@ fn report_file(path: &Path) -> Option<(Vec<u8>, &'static str)> {
 
 fn home() -> PathBuf {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default()
+}
+
+fn newest_claude(cwd: &Path) -> Option<String> {
+    let base = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| home().join(".claude"));
+    let slug: String = cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    std::fs::read_dir(base.join("projects").join(slug))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .max_by_key(|(modified, _)| *modified)
+        .and_then(|(_, path)| path.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
 }
 
 fn fleet_on() -> bool {
