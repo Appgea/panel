@@ -43,11 +43,35 @@ fn dev_resources() -> PathBuf {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../..")
                 .canonicalize()
+                .map(plain)
                 .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."))
         });
     next.parent()
         .map(|parent| parent.join("host"))
         .unwrap_or_else(|| next.join("host"))
+}
+
+/// Windows' canonical form starts with `\\?\`. Python and the agent CLIs read that as a folder named
+/// `?`, so every hook path built on it failed and blocked each prompt. A drive path drops the prefix;
+/// a `\\?\UNC\` network path keeps it, since dropping it would change its meaning.
+pub fn plain(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(rest) if !rest.starts_with(r"UNC\") => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+#[cfg(test)]
+mod plain_tests {
+    use super::plain;
+    use std::path::PathBuf;
+
+    #[test]
+    fn drops_the_verbatim_prefix_from_a_drive_path_only() {
+        assert_eq!(plain(PathBuf::from(r"\\?\C:\Users\a\panel")), PathBuf::from(r"C:\Users\a\panel"));
+        assert_eq!(plain(PathBuf::from(r"\\?\UNC\nas\share")), PathBuf::from(r"\\?\UNC\nas\share"));
+        assert_eq!(plain(PathBuf::from("/Users/a/panel")), PathBuf::from("/Users/a/panel"));
+    }
 }
 
 /// Writable: `~/.appgeapanel`. Created on first read, because every caller past this point
