@@ -1,15 +1,11 @@
 import { defineConfig } from "vite";
 
-// Editing Panel's own UI is routine while Panel is also hosting a live terminal session — this
-// project IS its own dev environment. Vite's default full-page reload forgets which xterm panes
-// were adopted even though the backend PTYs survive, which is what messes up the session. main.ts
-// reports session liveness here so the reload can be deferred instead of dropped: the next save
-// after sessions end reloads normally.
 let sessionsActive = false;
 
 export default defineConfig({
   build: {
     rolldownOptions: {
+      input: { main: "index.html", pocket: "pocket.html" },
       output: {
         codeSplitting: {
           groups: [
@@ -40,7 +36,6 @@ export default defineConfig({
             try {
               sessionsActive = JSON.parse(body || "{}").active === true;
             } catch {
-              // malformed beacon — leave the last known state alone
             }
             res.end("ok");
           });

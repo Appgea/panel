@@ -30,6 +30,15 @@ cwd then). Unresolvable → hooks dropped silently; emit returns `routed:false`.
 `_panel_project` is added to the payload. `view = body.type` (default `card`); `title = payload.title`;
 `session_id = instance`.
 
+**Pocket** (`src-tauri/src/pocket.rs`) is Panel on the owner's phone: a second loopback listener, off
+unless `config.json` holds `"pocket": {"owners": ["<tailscale login>"], "port": 7393}`. Put it on the
+tailnet with `tailscale serve --bg 7393`. Every request needs `Tailscale-User-Login` naming an owner, which
+only `tailscale serve` adds. `/` serves `pocket.html`. API: `GET /api/state` (sessions, open asks, PC),
+`GET /api/screen/<session>/<from>` (PTY bytes after `from`, or the whole kept screen with `reset`),
+`GET /api/projects`, `GET /api/inbox`, `GET /api/media/<message>/<n>` (only files under `reports/`),
+and JSON `POST /api/input {id, text}`, `/api/open {project, kind, prompt?, title?}`, `/api/answer
+{qid, value}`, `/api/fleet {on}`.
+
 ## 2. Hook events → Panel events
 
 `session_hook.py` forwards `hook_event_name` (no event name → exit). Mapping in `Ingress::on_hook`:

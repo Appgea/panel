@@ -1,22 +1,3 @@
-//! Ingress — the one channel between a terminal-hosted agent and Panel.
-//!
-//! The agent runs in a real PTY. It is never driven over a side protocol, so it cannot be
-//! broken by one. Panel only ever *observes* it, through two deliberately unequal channels:
-//!
-//!   * hooks (`POST /hook/<event>`) — the reliability backbone. Claude Code fires these
-//!     whether or not the model remembers to report anything, so file/git/turn activity
-//!     animates because the hook FIRED, not because the model chose to narrate.
-//!   * panel (`POST /panel/emit`, `POST /panel/ask`) — the model speaking on purpose:
-//!     a visual it wants shown, or a question it needs answered.
-//!
-//! Both arrive over loopback HTTP on `PANEL_PORT`, which is exactly the contract the
-//! existing `session_hook.py` and `mcp/panel_mcp.py` already speak — so those two
-//! Python shims keep working untouched against this Rust listener.
-//!
-//! `/panel/ask` BLOCKS its request thread until the human answers, then returns the answer
-//! as the MCP tool's return value. That is the whole round-trip: the agent asks, the human
-//! answers in the UI, the agent's tool call returns. Thread-per-request is therefore not an
-//! implementation detail — it is the feature.
 
 use anyhow::{Context, Result};
 use panel_core::{ActivityState, PanelEvent};
@@ -38,8 +19,6 @@ const MAX_CHANGE_STEPS: usize = 512;
 const MAX_CHANGE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PENDING_EDITS: usize = 16;
 
-/// One exact, locally captured edit. Full text makes replay deterministic and keeps diff policy
-/// in the UI, where context size and presentation belong. The log is memory-only and bounded.
 #[derive(Debug, Clone, Serialize)]
 pub struct ChangeStep {
     pub id: u64,
@@ -59,12 +38,9 @@ impl ChangeStep {
 #[derive(Default)]
 struct ChangeLog {
     next_id: u64,
-    /// project + agent session + absolute path -> content before the tool runs.
     pending: HashMap<String, String>,
     pending_order: VecDeque<String>,
-    /// project + absolute path -> ordered steps.
     files: HashMap<String, Vec<ChangeStep>>,
-    /// Oldest step first, across every project and file.
     step_order: BTreeMap<u64, String>,
     step_bytes: usize,
 }
@@ -137,17 +113,13 @@ impl ChangeLog {
     }
 }
 
-/// One open question: the request thread parks on the condvar, the UI fills the slot.
 #[derive(Default)]
 struct AskSlot {
     answer: Mutex<Option<Value>>,
     ready: Condvar,
+    question: Value,
 }
 
-/// An event, already resolved to the project it belongs to.
-///
-/// Panel runs an agent per project at once, so "which project" is the first thing the UI
-/// needs and the last thing it should have to work out for itself.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectEvent {
     pub project: String,
@@ -155,18 +127,11 @@ pub struct ProjectEvent {
     pub event: PanelEvent,
 }
 
-/// One running agent: which project it serves, and where it is working.
 struct Route {
     project: String,
     cwd: PathBuf,
 }
 
-/// Resolve an inbound message to a project.
-///
-/// Both shims carry our own `PANEL_INSTANCE`, so hosted agents resolve exactly even when two
-/// terminals share a project. Older hook forwarders do not carry it, so `cwd` remains a safe
-/// compatibility fallback. Deepest-wins matters because a project nested inside another must
-/// not steal its parent's events.
 #[derive(Default)]
 struct Router {
     routes: HashMap<String, Route>,
@@ -205,20 +170,10 @@ impl Router {
     }
 }
 
-/// Where an `appgeapanel://` link handed in over `/panel/link` goes. The desktop shell decides
-/// what it means; the ingress only checks that it is one.
 pub type LinkSink = Arc<dyn Fn(String) + Send + Sync>;
 
-/// Clears a Panel terminal's agent and then types `follow` into it, as the ops hook
-/// `third-compact.py` asks over `/panel/clear`. Args: instance, pid, follow. The instance names
-/// a session Panel launched. The pid names an agent typed into a plain Panel shell, which never
-/// got an instance: it is the foreground process of its terminal. False when no live terminal
-/// runs either.
 pub type ClearSink = Arc<dyn Fn(String, u32, String) -> bool + Send + Sync>;
 
-/// An agent's own asks about sessions, over `/panel/session/<op>`: `open` a new agent session the
-/// way the owner's click opens one, or `rc`, Claude's Remote Control in the caller's own terminal.
-/// Args: the op and the checked body. The reply goes back to the caller as it is.
 pub type SessionSink = Arc<dyn Fn(&str, &Value) -> Value + Send + Sync>;
 
 #[derive(Clone)]
@@ -228,21 +183,15 @@ pub struct Ingress {
     router: Arc<Mutex<Router>>,
     changes: Arc<Mutex<ChangeLog>>,
     skill_uses: Arc<Mutex<HashMap<String, Vec<String>>>>,
-    /// Panel instance -> the Claude conversation it is running, as its hooks report it. History
-    /// uses this to open a live terminal instead of resuming the same conversation twice.
     conversations: Arc<Mutex<HashMap<String, String>>>,
     links: Arc<Mutex<Option<LinkSink>>>,
     clears: Arc<Mutex<Option<ClearSink>>>,
     sessions: Arc<Mutex<Option<SessionSink>>>,
+    statuses: Arc<Mutex<HashMap<String, Value>>>,
     sink: EventSink,
 }
 
 impl Ingress {
-    /// Bind loopback on an ephemeral port and serve until the process exits.
-    ///
-    /// Ephemeral (not the legacy fixed 7391) so Appgea Panel can run alongside the old
-    /// Python Panel without a port fight. The real port is handed to each agent via
-    /// `PANEL_PORT` in its PTY environment, which is how the shims find us.
     pub fn serve(sink: EventSink) -> Result<Self> {
         let server = Server::http("127.0.0.1:0")
             .map_err(|error| anyhow::anyhow!("bind ingress: {error}"))?;
@@ -262,6 +211,7 @@ impl Ingress {
             links: Arc::new(Mutex::new(None)),
             clears: Arc::new(Mutex::new(None)),
             sessions: Arc::new(Mutex::new(None)),
+            statuses: Arc::new(Mutex::new(HashMap::new())),
             sink,
         };
 
@@ -269,8 +219,6 @@ impl Ingress {
         thread::spawn(move || {
             for request in server.incoming_requests() {
                 let handler = acceptor.clone();
-                // Thread per request: `/panel/ask` parks for minutes, and must not stall
-                // the hook traffic that keeps the panel honest while it waits.
                 thread::spawn(move || handler.handle(request));
             }
         });
@@ -282,8 +230,6 @@ impl Ingress {
         self.port
     }
 
-    /// Bind a running agent to a project. Called when its PTY is spawned; without this its
-    /// events have nowhere to land and are dropped.
     pub fn register_agent(&self, instance: &str, project: &str, cwd: impl Into<PathBuf>) {
         self.router.lock().unwrap().routes.insert(
             instance.to_string(),
@@ -298,22 +244,17 @@ impl Ingress {
         self.router.lock().unwrap().routes.remove(instance);
         self.skill_uses.lock().unwrap().remove(instance);
         self.conversations.lock().unwrap().remove(instance);
+        self.statuses.lock().unwrap().remove(instance);
     }
 
-    /// Live Panel instances and the Claude conversation each is running. A `/clear` or a resume
-    /// inside the terminal changes it; the next hook says so.
     pub fn conversations(&self) -> HashMap<String, String> {
         self.conversations.lock().unwrap().clone()
     }
 
-    /// Successful Skill calls, isolated by Panel instance. This is usage evidence,
-    /// not a claim that the model still holds these instructions after compaction.
     pub fn skill_uses(&self, instance: &str) -> Vec<String> {
         self.skill_uses.lock().unwrap().get(instance).cloned().unwrap_or_default()
     }
 
-    /// Register a project even when it has no agent session. Background modules can then route
-    /// a portfolio alert without inventing a terminal instance.
     pub fn register_project(&self, project: &str, root: impl Into<PathBuf>) {
         self.router
             .lock()
@@ -322,10 +263,7 @@ impl Ingress {
             .insert(project.to_string(), root.into());
     }
 
-    /// Exact edit history for a station. A UI path may be relative while hooks report absolute;
-    /// suffix matching joins those two spellings without exposing arbitrary filesystem reads.
     pub fn file_changes(&self, project: &str, path: &str) -> Vec<ChangeStep> {
-        // Keys are native paths; Windows writes them with `\` while callers ask with `/`.
         let needle = path.trim().replace('\\', "/");
         let needle = needle.trim_start_matches('/');
         let changes = self.changes.lock().unwrap();
@@ -343,7 +281,12 @@ impl Ingress {
             .unwrap_or_default()
     }
 
-    /// Resolve an open question from the UI. Returns false if it already closed.
+    pub fn open_asks(&self) -> Vec<Value> {
+        let mut open: Vec<Value> = self.asks.lock().unwrap().values().map(|slot| slot.question.clone()).collect();
+        open.sort_by_key(|question| question["at"].as_u64().unwrap_or(0));
+        open
+    }
+
     pub fn answer(&self, qid: &str, value: Value) -> bool {
         let slot = self.asks.lock().unwrap().get(qid).cloned();
         let Some(slot) = slot else {
@@ -354,19 +297,14 @@ impl Ingress {
         true
     }
 
-    /// Receive `appgeapanel://` links over `/panel/link`. On macOS a small handler app owns the
-    /// scheme and forwards here, so a dev build gets links exactly like the installed app.
     pub fn on_link(&self, sink: LinkSink) {
         *self.links.lock().unwrap() = Some(sink);
     }
 
-    /// Receive `/panel/clear` from a session's own hook: the owner asked for a clear after the
-    /// 3rd compact, and only the terminal can run `/clear`.
     pub fn on_clear(&self, sink: ClearSink) {
         *self.clears.lock().unwrap() = Some(sink);
     }
 
-    /// Receive `/panel/session/<op>` from an agent that opens a session or turns on Remote Control.
     pub fn on_session(&self, sink: SessionSink) {
         *self.sessions.lock().unwrap() = Some(sink);
     }
@@ -401,9 +339,6 @@ impl Ingress {
         let _ = request.respond(Response::from_string(payload).with_header(json_header));
     }
 
-    /// A web page can POST to loopback, but only as a "simple" request, which cannot carry a JSON
-    /// content type without a preflight this server never answers. Requiring the header keeps
-    /// links to local processes; anything else gets nothing.
     fn on_link_request(&self, body: &Value, json_body: bool) -> Value {
         if !json_body {
             return json!({"error": "content type must be application/json"});
@@ -419,8 +354,6 @@ impl Ingress {
         json!({"ok": true})
     }
 
-    /// JSON only, for the same reason as links: a web page cannot send it without a preflight.
-    /// `follow` is typed into a terminal, so it must be one short line with no control chars.
     fn on_clear_request(&self, body: &Value, json_body: bool) -> Value {
         if !json_body {
             return json!({"error": "content type must be application/json"});
@@ -440,8 +373,6 @@ impl Ingress {
         json!({"ok": true})
     }
 
-    /// JSON only, like links and clears. Every field but `prompt` is one clean line. `prompt` is
-    /// argv, never a shell line, so it may span lines, but a leading `-` would read as a flag.
     fn on_session_request(&self, op: &str, body: &Value, json_body: bool) -> Value {
         if !json_body {
             return json!({"error": "content type must be application/json"});
@@ -483,15 +414,8 @@ impl Ingress {
         sink(op, body)
     }
 
-    /// Claude session hooks -> deterministic panel events.
-    ///
-    /// This is the reliability backbone. It maps only what the hook actually proves
-    /// happened; it never infers intent. The empty reply is a valid reply — the shim is
-    /// fail-open, so a slow or silent Panel can never block or corrupt the agent's turn.
     fn on_hook(&self, event: &str, body: &Value) -> Value {
         let instance = body["instance"].as_str().unwrap_or_default();
-        // UI session ids and panel event ids use Panel's instance. Claude's own session id is
-        // only a fallback for older forwarders that did not include PANEL_INSTANCE.
         let session_id = if instance.is_empty() {
             body["session_id"].as_str().unwrap_or_default()
         } else {
@@ -501,8 +425,6 @@ impl Ingress {
         let tool = body["tool_name"].as_str().unwrap_or_default();
         let input = &body["tool_input"];
 
-        // Exact instance routing keeps simultaneous agents in one repo separate. `cwd` keeps
-        // older forwarders working. A session we did not launch still resolves to nothing.
         let Some(project) = self.resolve(instance, body["cwd"].as_str().unwrap_or_default()) else {
             return json!({});
         };
@@ -525,7 +447,6 @@ impl Ingress {
             "PostToolUse" => match tool {
                 "Skill" => {
                     let name = input["skill"].as_str().unwrap_or_default();
-                    // Never guess a session from cwd for usage: several agents can share it.
                     if !name.is_empty() && self.router.lock().unwrap().routes.contains_key(instance) {
                         let mut uses = self.skill_uses.lock().unwrap();
                         let list = uses.entry(instance.to_string()).or_default();
@@ -585,8 +506,6 @@ impl Ingress {
                                 state: ActivityState::Finished,
                                 label: kind.to_string(),
                                 detail: Some(command.chars().take(200).collect::<String>()),
-                                // PostToolUse is the successful hook. Failures have their own
-                                // lifecycle event and must not be guessed from shell prose.
                                 success: Some(true),
                             },
                         );
@@ -607,8 +526,6 @@ impl Ingress {
                 }
             },
             "UserPromptSubmit" => {
-                // The workshop is one prompt's scene, not an ever-growing activity ledger.
-                // A new turn gets a clean replay timeline while the filesystem remains truth.
                 self.changes.lock().unwrap().clear_project(project);
                 let prompt = body["prompt"].as_str().unwrap_or_default();
                 let summary = prompt
@@ -632,14 +549,11 @@ impl Ingress {
                     summary: None,
                 },
             ),
-            // The agent is parked on a prompt in its own terminal. Only the waits that need a
-            // human count; `idle_prompt` follows a finished turn, which `Stop` already reported.
             "Notification" => {
                 let kind = body["notification_type"].as_str().unwrap_or_default();
                 let message = body["message"].as_str().unwrap_or_default();
                 let parked = match kind {
                     "permission_prompt" | "elicitation_dialog" => true,
-                    // Older Claude builds send no type; their permission sentence says so.
                     "" => message.to_ascii_lowercase().contains("permission"),
                     _ => false,
                 };
@@ -657,18 +571,12 @@ impl Ingress {
             _ => {}
         }
 
-        // We inject nothing back into the model's context. Panel watches. The one thing it types
-        // into a terminal is the `/panel/clear` the session's own hook asks for.
         json!({})
     }
 
     fn on_emit(&self, body: &Value) -> Value {
         let id = Uuid::new_v4().to_string();
         let instance = body["instance"].as_str().unwrap_or_default();
-        // An engine Panel never handed an instance to — a shell, a CLI with no session-scoped
-        // config, an agent that lost the env — can still say where it is standing. Falling back to
-        // the working directory is what makes `panel_send.py` a real universal path instead of a
-        // script that silently drops every report it sends.
         let cwd = body["cwd"].as_str().unwrap_or_default();
         let explicit = body["project"].as_str().unwrap_or_default();
         let project = if explicit.is_empty() {
@@ -687,9 +595,6 @@ impl Ingress {
         let mut payload = body["payload"].clone();
         if let Some(object) = payload.as_object_mut() {
             object.insert("_panel_project".into(), Value::String(project.clone()));
-            // Every list that can name a file on disk. A path an agent reports is usually
-            // absolute; the UI addresses assets project-relative, so they are normalised here
-            // once rather than in each renderer.
             for key in ["images", "audio", "video", "attachments", "shots"] {
                 let Some(items) = object.get_mut(key).and_then(Value::as_array_mut) else {
                     continue;
@@ -730,7 +635,6 @@ impl Ingress {
         };
         candidate
             .strip_prefix(root)
-            // `/` on every platform: the UI and file_changes speak forward slashes.
             .map(|relative| {
                 relative
                     .components()
@@ -741,21 +645,21 @@ impl Ingress {
             .unwrap_or_else(|_| path.to_string())
     }
 
-    /// Register a question, wake the UI, then BLOCK this thread until it is answered or
-    /// the timeout elapses. The return value becomes the agent's MCP tool result.
     fn on_ask(&self, body: &Value) -> Value {
         let session_id = body["instance"].as_str().unwrap_or_default().to_string();
         let spec = body["spec"].clone();
         let timeout = Duration::from_secs_f64(body["timeout"].as_f64().unwrap_or(280.0).max(1.0));
 
-        // An unroutable ask would park an agent thread on a question no UI will ever show.
-        // Fail it fast instead — a refused answer is recoverable, a silent hang is not.
         let Some(project) = self.resolve(&session_id, "") else {
             return json!({"error": "no project is bound to this agent"});
         };
 
         let qid = Uuid::new_v4().to_string();
-        let slot = Arc::new(AskSlot::default());
+        let asked_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let slot = Arc::new(AskSlot {
+            question: json!({"qid": qid, "session": session_id, "project": project, "spec": spec, "at": asked_ms}),
+            ..AskSlot::default()
+        });
         self.asks.lock().unwrap().insert(qid.clone(), slot.clone());
 
         self.emit(
@@ -801,7 +705,24 @@ impl Ingress {
         json!({ "ok": self.answer(qid, body["value"].clone()) })
     }
 
+    pub fn statuses(&self) -> HashMap<String, Value> {
+        self.statuses.lock().unwrap().clone()
+    }
+
     fn emit(&self, project: &str, event: PanelEvent) {
+        let status = match &event {
+            PanelEvent::AgentStatus { session_id, status, detail } => Some((session_id, status.as_str(), detail.clone())),
+            PanelEvent::Activity { session_id, label, .. } => Some((session_id, "working", Some(label.clone()))),
+            PanelEvent::TurnFinished { session_id, .. } => Some((session_id, "done", None)),
+            _ => None,
+        };
+        if let Some((session_id, status, detail)) = status {
+            let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+            self.statuses
+                .lock()
+                .unwrap()
+                .insert(session_id.to_string(), json!({"status": status, "detail": detail, "at": at}));
+        }
         (self.sink)(ProjectEvent {
             project: project.to_string(),
             event,
@@ -888,16 +809,12 @@ impl Ingress {
     }
 }
 
-/// Classify a shell command as a git moment worth animating, or not at all.
 fn git_kind(command: &str) -> Option<&'static str> {
     let kinds = [
         "commit", "push", "pull", "merge", "rebase", "checkout", "branch", "stash", "reset",
         "revert", "tag", "fetch", "clone", "add",
     ];
     let mut found = None;
-    // A Bash tool call commonly scopes Git with `-C`, prefixes it with `cd … &&`, or performs
-    // commit+push together. Classify the last completed Git moment in the command—the state the
-    // UI should settle on—without mistaking words later in a quoted commit message for commands.
     for segment in command.split([';', '\n']).flat_map(|part| part.split("&&")) {
         let words: Vec<_> = segment.split_whitespace().collect();
         let Some(mut index) = words
@@ -926,8 +843,6 @@ fn git_kind(command: &str) -> Option<&'static str> {
     found
 }
 
-/// The two shell moments that materially change a human's understanding of the work. Reads,
-/// greps and package-manager chatter stay out of the scene; verification earns one checkpoint.
 fn work_checkpoint(command: &str) -> Option<&'static str> {
     let c = command.trim().to_ascii_lowercase();
     let tests = [
@@ -997,11 +912,8 @@ mod tests {
         assert_eq!(log.step_bytes, log.files["other\0kept.rs"][0].memory_bytes());
     }
 
-    /// The fixture project root. Report paths must be absolute to be made project-relative,
-    /// and `/tmp` is not absolute on Windows.
     const TAVLA: &str = if cfg!(windows) { "C:/tmp/tavla" } else { "/tmp/tavla" };
 
-    /// An ingress with one agent bound to project "tavla", working in /tmp/tavla.
     fn ingress() -> (Ingress, mpsc::Receiver<ProjectEvent>) {
         let (tx, rx) = mpsc::channel();
         let sink: EventSink = Arc::new(move |event| {
@@ -1012,8 +924,24 @@ mod tests {
         (ingress, rx)
     }
 
-    /// A permission prompt parks the agent and must say so. An idle reminder after a finished
-    /// turn must not, or every quiet agent would claim to need you a minute after it stopped.
+    #[test]
+    fn an_open_question_is_listed_until_someone_answers_it() {
+        let (ingress, _rx) = ingress();
+        let asker = ingress.clone();
+        let waiting = thread::spawn(move || asker.on_ask(&json!({"instance": "s1", "spec": {"kind": "confirm"}, "timeout": 5})));
+        let open = loop {
+            let open = ingress.open_asks();
+            if !open.is_empty() {
+                break open;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!((open[0]["session"].as_str(), open[0]["project"].as_str()), (Some("s1"), Some("tavla")));
+        assert!(ingress.answer(open[0]["qid"].as_str().unwrap(), json!({"value": true})));
+        assert_eq!(waiting.join().unwrap(), json!({"value": true}));
+        assert!(ingress.open_asks().is_empty());
+    }
+
     #[test]
     fn only_a_human_wait_becomes_waiting() {
         let (ingress, rx) = ingress();
@@ -1039,6 +967,9 @@ mod tests {
             other => panic!("expected a waiting status, got {other:?}"),
         }
         assert!(rx.try_recv().is_err(), "the idle reminder must not have emitted anything");
+        assert_eq!(ingress.statuses()["s1"]["status"], "waiting");
+        ingress.on_hook("Stop", &json!({"instance": "s1", "cwd": TAVLA}));
+        assert_eq!(ingress.statuses()["s1"]["status"], "done");
     }
 
     #[test]
@@ -1111,7 +1042,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// Only a JSON POST of an appgeapanel link reaches the shell.
     #[test]
     fn a_link_arrives_only_as_json_and_only_for_the_scheme() {
         let (ingress, _rx) = ingress();
@@ -1131,7 +1061,6 @@ mod tests {
         assert_eq!(*got.lock().unwrap(), vec!["appgeapanel://history?q=x".to_string()]);
     }
 
-    /// A clear reaches the shell only as JSON, for a known instance or pid, with a one-line follow.
     #[test]
     fn a_clear_needs_json_a_live_instance_and_a_one_line_follow() {
         let (ingress, _rx) = ingress();
@@ -1145,7 +1074,6 @@ mod tests {
             instance == "s1" || pid == 4242
         }));
         assert_eq!(ingress.on_clear_request(&body, true)["ok"], true);
-        // An agent typed into a plain Panel shell has no instance, only its own pid.
         assert_eq!(ingress.on_clear_request(&json!({"pid": 4242, "follow": "x"}), true)["ok"], true);
         assert!(ingress.on_clear_request(&json!({"instance": "gone", "follow": "x"}), true)["error"].is_string());
         for (body, json_body) in [
@@ -1160,7 +1088,6 @@ mod tests {
         assert_eq!(got.lock().unwrap().len(), 3, "only the three well-formed asks reach the shell");
     }
 
-    /// A session ask reaches the shell only as JSON, under a known op, with argv-safe fields.
     #[test]
     fn a_session_ask_needs_json_a_known_op_and_safe_fields() {
         let (ingress, _rx) = ingress();
@@ -1193,7 +1120,6 @@ mod tests {
         assert_eq!(got.lock().unwrap().len(), 4, "only the four well-formed asks reach the shell");
     }
 
-    /// History must know which conversation a live terminal holds, so it never resumes it twice.
     #[test]
     fn a_hook_names_the_conversation_its_instance_runs() {
         let (ingress, _rx) = ingress();
@@ -1202,14 +1128,12 @@ mod tests {
         };
         hook("s1", "first");
         hook("s1", "after-clear");
-        // An instance Panel did not launch is routed by cwd, but holds no seat to record.
         hook("stranger", "theirs");
         assert_eq!(ingress.conversations(), HashMap::from([("s1".to_string(), "after-clear".to_string())]));
         ingress.unregister_agent("s1");
         assert!(ingress.conversations().is_empty());
     }
 
-    /// A hook carries Claude's own session id, never ours — so it is placed by `cwd`.
     #[test]
     fn an_edit_hook_is_routed_to_its_project_by_cwd() {
         let (ingress, rx) = ingress();
@@ -1285,9 +1209,6 @@ mod tests {
         }
     }
 
-    /// An engine that never received PANEL_INSTANCE — a plain shell, a CLI with no
-    /// session-scoped config — is still standing inside a registered project. Dropping its report
-    /// was how "the agent said nothing" happened for everything that isn't claude or codex.
     #[test]
     fn a_report_with_no_instance_is_routed_by_the_directory_it_was_sent_from() {
         let (ingress, rx) = ingress();
@@ -1308,7 +1229,6 @@ mod tests {
         }
     }
 
-    /// Panel shows the agents it runs — not every `claude` on the machine.
     #[test]
     fn a_hook_from_an_unknown_project_is_dropped() {
         let (ingress, rx) = ingress();
@@ -1326,7 +1246,6 @@ mod tests {
         );
     }
 
-    /// A project nested inside another must not have its events stolen by the parent.
     #[test]
     fn the_deepest_matching_project_wins() {
         let (tx, rx) = mpsc::channel();
@@ -1360,7 +1279,6 @@ mod tests {
             }))
         });
 
-        // The UI learns about the question only through the event stream.
         let requested = rx.recv().unwrap();
         assert_eq!(requested.project, "tavla");
         let qid = match requested.event {

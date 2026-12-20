@@ -19,6 +19,7 @@ mod ops;
 mod ops_map;
 mod paths;
 mod platform;
+mod pocket;
 mod projects;
 mod project_desk;
 mod pulse;
@@ -79,7 +80,6 @@ struct DesktopState {
     panel_home: PathBuf,
     shutdown_prompt_pending: AtomicBool,
     shutdown_approved: AtomicBool,
-    /// The wall autosaves only between restore_wall, which deletes the old file, and shutdown_panel.
     wall_live: AtomicBool,
     made: made::MadeWatch,
 }
@@ -1292,14 +1292,11 @@ struct Reopen {
     resume: Vec<String>,
     title: Option<String>,
     conversation: Option<String>,
-    /// Extra environment for the agent, from `panel_session.py open --env`.
     env: Vec<(String, String)>,
 }
 
 const OPENCODE_DEEPSEEK: &str = "opencode/deepseek-v4.1-flash-free";
 
-/// A launcher's command tab: it closes when its command ends, and a restart does not reopen it, since its
-/// launcher owns it. The PC fleet's slots run here. Why: owner, 2026-12-20, "terminals in one Panel".
 const TASK_KIND: &str = "task";
 
 fn kind_program(kind: &str) -> (&str, Vec<String>) {
@@ -1349,7 +1346,6 @@ async fn open_session(
     } else {
         reopen.id.clone().unwrap_or_else(uuid_v4)
     };
-    // A task tab runs a launcher's own command, such as a PC fleet slot: its args are the whole command line.
     let mut lead = reopen.resume.clone();
     let (program, model_args) = if kind == TASK_KIND {
         if lead.is_empty() {
@@ -1573,7 +1569,6 @@ fn save_wall(app: &AppHandle, state: &DesktopState) {
     };
     match serde_json::to_vec_pretty(&wall) {
         Ok(bytes) => {
-            // Write then rename, so a power cut mid-save leaves the last whole wall.
             let tmp = path.with_extension("json.tmp");
             if let Err(error) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path)) {
                 eprintln!(
@@ -2259,7 +2254,6 @@ fn session_request(app: &AppHandle, op: &str, body: &Value) -> Value {
     if rc {
         lead.extend(["--remote-control".into(), text("title").unwrap_or_else(|| project.clone())]);
     }
-    // A launcher's own flags and environment, such as the overnight duty relay's model and generation.
     lead.extend(body["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(String::from)));
     let env = body["env"]
         .as_object()
@@ -4017,7 +4011,6 @@ fn main() {
                 wall_live: AtomicBool::new(false),
                 made: made::MadeWatch::default(),
             });
-            // A power cut or an update reboot skips the quit that saves the wall, and the tabs were lost.
             let saver = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_secs(120));
@@ -4027,6 +4020,7 @@ fn main() {
                 }
             });
             watch_portfolio(app.handle().clone());
+            pocket::start(app.handle().clone());
             if matches!(service(), "portfolio" | "combined") {
                 watch_sprints(app.handle().clone());
                 watch_ops(app.handle().clone());

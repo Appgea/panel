@@ -18,39 +18,23 @@ pub struct TerminalChunk {
     pub closed: bool,
 }
 
-/// How much of each PTY's output is kept so the screen can be put back after a restart.
-///
-/// This is raw stream, escape sequences and all — replaying it into a fresh xterm reproduces the
-/// colours and the layout, which a plain-text transcript cannot. 192 KB is about two thousand
-/// lines of a talkative agent: enough to recognise where you were, small enough that nine of them
-/// cost under two megabytes of a process that is mostly waiting.
 const SCREEN_CAP: usize = 192 * 1024;
 
 struct TerminalSession {
     master: Box<dyn MasterPty + Send>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
-    /// The tail of everything this PTY has printed. Written by the reader thread, read by
-    /// whoever is saving the wall — hence the lock the thread already holds a handle to.
-    screen: Arc<Mutex<String>>,
-    /// Windows only: the job holding this PTY's whole process tree. Dropping it ends them all.
+    screen: Arc<Mutex<Kept>>,
     #[cfg(windows)]
     job: Option<job::Job>,
 }
 
-/// Drop the front of a kept screen until it fits, then move the cut forward to the next newline.
-///
-/// Cutting at an arbitrary byte would slice a colour escape in half and the replay would open
-/// with one garbled line. Cutting at a line boundary cannot: an escape sequence never spans one.
 fn trim_screen(screen: &mut String) {
-    // Headroom, not a hard cap. Trimming at exactly the cap shifted the whole 192 KB buffer on
-    // every read once it was full: a busy agent paid for a full copy per 8 KB chunk.
     if screen.len() > SCREEN_CAP * 2 {
         trim_to_cap(screen);
     }
 }
 
-/// Cut to at most `SCREEN_CAP`, starting on a character and, where one exists, a line boundary.
 fn screen_start(screen: &str) -> usize {
     if screen.len() <= SCREEN_CAP {
         return 0;
@@ -63,23 +47,57 @@ fn trim_to_cap(screen: &mut String) {
     screen.drain(..screen_start(screen));
 }
 
-/// What to run in a new PTY.
-///
-/// `env` is how an agent learns to talk back to Panel: we inject `PANEL_PORT` and
-/// `PANEL_INSTANCE`, and the hook/MCP shims already read exactly those. The agent itself
-/// is launched plain — no wrapper, no side protocol — so it behaves in Panel exactly as it
-/// does in a normal terminal, which is the entire point of hosting it this way.
+#[derive(Default)]
+struct Kept {
+    text: String,
+    total: u64,
+    at_ms: u64,
+}
+
+impl Kept {
+    fn push(&mut self, data: &str, now_ms: u64) {
+        self.text.push_str(data);
+        self.total += data.len() as u64;
+        self.at_ms = now_ms;
+        trim_screen(&mut self.text);
+    }
+
+    fn since(&self, from: u64) -> (bool, &str) {
+        let first = self.total - self.text.len() as u64;
+        if from >= first && from <= self.total {
+            let at = (from - first) as usize;
+            if self.text.is_char_boundary(at) {
+                return (false, &self.text[at..]);
+            }
+        }
+        (true, &self.text[screen_start(&self.text)..])
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScreenTail {
+    pub total: u64,
+    pub reset: bool,
+    pub data: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub quiet_ms: u64,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 pub struct SpawnSpec {
     pub cwd: PathBuf,
-    /// `None` runs the user's login shell.
     pub command: Option<String>,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub cols: u16,
     pub rows: u16,
-    /// Answer the cursor-position query (`ESC[6n`) ourselves. Windows' ConPTY asks it before it
-    /// prints a single byte and holds all output until someone replies. A terminal pane replies
-    /// through xterm; a build/run PTY has no pane, so without this it sits silent forever.
     pub answer_cursor_query: bool,
 }
 
@@ -119,7 +137,6 @@ pub struct TerminalManager {
 }
 
 impl TerminalManager {
-    /// Open a PTY running the user's login shell.
     pub fn open(
         &mut self,
         cwd: impl AsRef<Path>,
@@ -130,7 +147,6 @@ impl TerminalManager {
         self.spawn(SpawnSpec::shell(cwd.as_ref(), cols, rows), sink)
     }
 
-    /// Open a PTY running whatever the spec says, with its environment injected.
     pub fn spawn(&mut self, spec: SpawnSpec, sink: TerminalSink) -> Result<String> {
         let SpawnSpec {
             cwd,
@@ -172,8 +188,6 @@ impl TerminalManager {
         command.cwd(&cwd);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        // Panel opens OSC 8 links, and nothing in TERM says so. With this, Claude Code prints a
-        // web link as a real link, which stays whole however many rows it is broken across.
         command.env("FORCE_HYPERLINK", "1");
         #[cfg(windows)]
         command.env("PATH", &terminal_path);
@@ -193,7 +207,7 @@ impl TerminalManager {
         let mut reader = pair.master.try_clone_reader()?;
         let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
         let reader_writer = Arc::clone(&writer);
-        let screen = Arc::new(Mutex::new(String::new()));
+        let screen = Arc::new(Mutex::new(Kept::default()));
         let reader_screen = Arc::clone(&screen);
         let (tx, rx) = std::sync::mpsc::sync_channel::<Option<String>>(64);
         let flush_id = reader_id.clone();
@@ -283,8 +297,7 @@ impl TerminalManager {
                             continue;
                         }
                         if let Ok(mut kept) = reader_screen.lock() {
-                            kept.push_str(&data);
-                            trim_screen(&mut kept);
+                            kept.push(&data, now_ms());
                         }
                         if tx.send(Some(data)).is_err() {
                             break;
@@ -308,13 +321,26 @@ impl TerminalManager {
         Ok(terminal_id)
     }
 
-    /// The tail of what this PTY has printed, escape sequences intact. Replaying it into a fresh
-    /// terminal is how a restored session opens on the screen it had rather than on a blank one.
     pub fn screen(&self, terminal_id: &str) -> Option<String> {
         self.sessions
             .get(terminal_id)
             .and_then(|session| session.screen.lock().ok())
-            .map(|kept| kept[screen_start(&kept)..].to_owned())
+            .map(|kept| kept.text[screen_start(&kept.text)..].to_owned())
+    }
+
+    pub fn tail(&self, terminal_id: &str, from: u64) -> Option<ScreenTail> {
+        let session = self.sessions.get(terminal_id)?;
+        let size = session.master.get_size().ok()?;
+        let kept = session.screen.lock().ok()?;
+        let (reset, data) = kept.since(from);
+        Some(ScreenTail {
+            total: kept.total,
+            reset,
+            data: data.to_owned(),
+            cols: size.cols,
+            rows: size.rows,
+            quiet_ms: now_ms().saturating_sub(kept.at_ms),
+        })
     }
 
     pub fn write(&mut self, terminal_id: &str, data: &str) -> Result<()> {
@@ -349,26 +375,16 @@ impl TerminalManager {
         Ok(())
     }
 
-    /// Detach a session without ending it. The manager sits behind one lock that every keystroke
-    /// takes, and ending a session can take a second or more (a `ps` scan, the agent's own exit,
-    /// a grace period for its children). So callers take under the lock and `end()` outside it.
     pub fn take(&mut self, terminal_id: &str) -> Option<ClosingTerminal> {
         self.sessions.remove(terminal_id).map(ClosingTerminal)
     }
 
-    /// The pid of the process this PTY forked — the login shell, or the agent. Its live cwd is
-    /// what "open another shell here" means, so the caller can read it off the OS.
     pub fn pid(&self, terminal_id: &str) -> Option<u32> {
         self.sessions
             .get(terminal_id)
             .and_then(|session| session.child.process_id())
     }
 
-    /// The pid of the process group sitting in the FOREGROUND of this PTY — the one a keystroke
-    /// would reach. It equals `pid()` while the spawned process is at its own prompt, and is a
-    /// different pid whenever that process is running something (a build, an editor, a command).
-    /// That difference is the only honest "is this terminal busy" signal: it ignores background
-    /// helpers a program keeps alive for its own reasons, which no user thinks of as running.
     pub fn foreground_pid(&self, terminal_id: &str) -> Option<u32> {
         #[cfg(unix)]
         {
@@ -385,9 +401,6 @@ impl TerminalManager {
         }
     }
 
-    /// The terminal whose foreground process is `pid`. An agent typed into a plain Panel shell is
-    /// that shell's foreground job, so this finds it with no instance. The shell itself never
-    /// matches while it runs a job, so keys meant for the agent never reach the shell.
     pub fn holding(&self, pid: u32) -> Option<String> {
         self.sessions
             .keys()
@@ -395,8 +408,6 @@ impl TerminalManager {
             .cloned()
     }
 
-    /// Whether this PTY still owns a process. Non-blocking: shutdown guards can inspect every
-    /// session without waiting on one that is busy compiling, prompting, or running an agent.
     pub fn is_running(&mut self, terminal_id: &str) -> bool {
         self.sessions
             .get_mut(terminal_id)
@@ -405,20 +416,14 @@ impl TerminalManager {
     }
 }
 
-/// A session already out of the manager, waiting to be ended. See `TerminalManager::take`.
 pub struct ClosingTerminal(TerminalSession);
 
 impl ClosingTerminal {
-    /// Kill the process and every descendant. Blocks until they are gone or SIGKILLed.
     pub fn end(self) {
         let mut session = self.0;
-        // Read before the kill: once the agent dies its children belong to launchd, and
-        // nothing links a dev server an agent started back to the tab that started it.
         let tree = session.child.process_id().map(descendants).unwrap_or_default();
         #[cfg(windows)]
         {
-            // The job first: Git Bash's `exec` re-parents through a helper that exits, so
-            // the parent links taskkill walks are already cut below a dev server's shell.
             drop(session.job.take());
             if let Some(pid) = session.child.process_id() {
                 kill_tree(pid);
@@ -439,14 +444,6 @@ impl Drop for TerminalManager {
     }
 }
 
-/// Turn raw PTY bytes into text without ever splitting a UTF-8 character across the seam
-/// between two reads.
-///
-/// A fixed-size read can land in the middle of a multi-byte glyph — a box-drawing rule, the `❯`
-/// prompt, an emoji, a spinner frame. Decoding each read on its own then turns that half into a
-/// `` on both sides of the boundary, which is exactly the "the terminal is garbled" look. So an
-/// unfinished tail is carried into the next read instead of being decoded early; only genuinely
-/// invalid bytes (never a normal `claude` stream) still collapse to one replacement char.
 fn decode_stream(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
     if carry.is_empty() {
         if let Ok(text) = std::str::from_utf8(chunk) {
@@ -468,12 +465,10 @@ fn decode_stream(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
                     out.push_str(std::str::from_utf8(&carry[..valid]).expect("prefix is valid"));
                 }
                 match err.error_len() {
-                    // Real garbage mid-stream: emit one replacement and keep decoding past it.
                     Some(bad) => {
                         out.push('\u{FFFD}');
                         carry.drain(..valid + bad);
                     }
-                    // Just an unfinished character at the very end: hold it for the next read.
                     None => {
                         carry.drain(..valid);
                         break;
@@ -485,13 +480,9 @@ fn decode_stream(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
     out
 }
 
-/// One `ps` read of the whole machine: who each process's children are, and what each holds in
-/// memory. Windows has no `ps`, so it gets no table — `kill_tree` ends a tree through the OS's own
-/// parent links there, and memory reads as unknown.
 #[derive(Default)]
 struct ProcessTable {
     children: HashMap<u32, Vec<u32>>,
-    /// Resident memory in bytes. `ps` reports kilobytes.
     resident: HashMap<u32, u64>,
     commands: HashMap<u32, String>,
 }
@@ -542,7 +533,6 @@ impl ProcessTable {
             .any(|pid| self.commands.get(pid).is_some_and(|command| command.contains(TOOL_SHELL)))
     }
 
-    /// Every process below `root`, not counting `root` itself.
     fn below(&self, root: u32) -> Vec<u32> {
         let mut found = Vec::new();
         let mut queue = vec![root];
@@ -555,26 +545,16 @@ impl ProcessTable {
         found
     }
 
-    /// What `root` and everything below it hold, in bytes. None when `root` is not running.
     fn tree_bytes(&self, root: u32) -> Option<u64> {
         let own = *self.resident.get(&root)?;
         Some(own + self.below(root).iter().filter_map(|pid| self.resident.get(pid)).sum::<u64>())
     }
 }
 
-/// Every process below `root`, whatever its process group. An agent runs its commands in groups
-/// of their own with no terminal, so the SIGHUP a closing PTY sends never reaches them.
 fn descendants(root: u32) -> Vec<u32> {
     ProcessTable::read().below(root)
 }
 
-/// What each root and everything below it holds in memory, in bytes, from one `ps` read for all
-/// of them. An agent's own process is half the story: its MCP servers, builds and dev servers are
-/// its children, and they go when it goes.
-///
-/// Resident memory counts a page shared by two processes in both, so a sum reads a little high.
-/// It is for telling the heavy terminals from the light ones, not for accounting. A root that is
-/// already gone, and every root on Windows, is left out rather than reported as zero.
 pub fn inspect_trees(roots: &[u32]) -> (HashMap<u32, u64>, Option<std::collections::HashSet<u32>>) {
     if roots.is_empty() {
         return (HashMap::new(), Some(std::collections::HashSet::new()));
@@ -640,8 +620,6 @@ fn end_all(pids: &[u32]) {
     let _ = pids;
 }
 
-/// `taskkill /T` walks the parent links Windows keeps, so an agent's dev servers and builds go
-/// down with its tab exactly as the Unix process-group sweep takes them.
 #[cfg(windows)]
 fn kill_tree(pid: u32) {
     use std::os::windows::process::CommandExt;
@@ -652,9 +630,6 @@ fn kill_tree(pid: u32) {
         .output();
 }
 
-/// Explorer (or an already-running Panel) can retain the PATH from before npm was installed.
-/// Give both shell terminals and direct agent launches access to npm's per-user CLI shims.
-/// Keep the inherited order so explicitly selected installations still win.
 #[cfg(windows)]
 fn windows_terminal_path() -> std::ffi::OsString {
     let current = std::env::var_os("PATH").unwrap_or_default();
@@ -675,7 +650,6 @@ mod windows_opencode_tests {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    // Run alone: this deliberately simulates a GUI app whose inherited PATH predates npm.
     #[test]
     #[ignore = "requires OpenCode installed with npm; run with --test-threads=1"]
     fn opencode_starts_in_shell_and_direct_terminals_with_a_stale_path() {
@@ -706,7 +680,6 @@ mod windows_opencode_tests {
                     let version = output.split(|c: char| !c.is_ascii_digit() && c != '.')
                         .any(|word| word.split('.').count() == 3
                             && word.split('.').all(|part| !part.is_empty()));
-                    // ConPTY may keep its output handle open after the command has finished.
                     if chunk.closed || (version && output.contains(marker)) { break; }
                 }
             }
@@ -726,10 +699,6 @@ mod windows_opencode_tests {
     }
 }
 
-/// What to actually start for `program` on Windows. CreateProcess runs only real executables,
-/// but npm installs agents (codex, opencode) as `.cmd` shims. Rather than route them through
-/// cmd.exe, whose quoting mangles the long instruction arguments agents get, the shim is read
-/// for the target it wraps: a native exe, or a Node script run by node.
 #[cfg(windows)]
 fn windows_launch(program: &str, terminal_path: &std::ffi::OsStr) -> (String, Vec<String>) {
     use std::path::{Path, PathBuf};
@@ -749,7 +718,6 @@ fn windows_launch(program: &str, terminal_path: &std::ffi::OsStr) -> (String, Ve
         let shim = base.with_extension("cmd");
         let Ok(text) = std::fs::read_to_string(&shim) else { continue };
         let dir = shim.parent().unwrap_or(Path::new("."));
-        // Every quoted "%dp0%\…" path in the shim; the last one that is not node.exe is the target.
         let target = text
             .split('"')
             .filter_map(|part| part.strip_prefix("%dp0%\\"))
@@ -778,8 +746,6 @@ fn windows_launch(program: &str, terminal_path: &std::ffi::OsStr) -> (String, Ve
     unchanged
 }
 
-/// A Windows job object with kill-on-close. Every process the PTY child starts joins it, however
-/// its parent links are later rewired, so closing the handle is the one dependable tree kill.
 #[cfg(windows)]
 mod job {
     use std::ffi::c_void;
@@ -808,8 +774,6 @@ mod job {
                     return None;
                 }
                 let job = Job(job as isize);
-                // JOBOBJECT_EXTENDED_LIMIT_INFORMATION is 144 bytes on x64; LimitFlags sits at
-                // byte 16, the third u64's low half.
                 let mut info = [0u64; 18];
                 info[2] = KILL_ON_JOB_CLOSE;
                 let size = std::mem::size_of_val(&info) as u32;
@@ -836,15 +800,10 @@ mod job {
     }
 }
 
-/// PowerShell's `cd` moves only its own location, never the process directory, so Panel could not
-/// tell which folder a PowerShell terminal is in. This hook copies the location to the process
-/// directory each time the prompt draws. It wraps the profile's prompt, so a custom one still shows,
-/// and runs it first, so prompts that read `$?` still see the last command's result.
 #[cfg(windows)]
 const POWERSHELL_FOLLOW_CWD: &str = "$global:__panelPrompt = $function:prompt\n\
 function global:prompt { $shown = & $global:__panelPrompt; try { [Environment]::CurrentDirectory = (Get-Location -PSProvider FileSystem).ProviderPath } catch {}; $shown }";
 
-/// `-EncodedCommand` takes base64 of UTF-16LE. Encoded, no quote or `$` meets Windows command-line parsing.
 #[cfg(windows)]
 fn powershell_encoded(script: &str) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -862,7 +821,6 @@ fn powershell_encoded(script: &str) -> String {
 fn default_shell() -> String {
     #[cfg(windows)]
     {
-        // PowerShell, not COMSPEC: cmd.exe is nobody's working shell on a current Windows.
         "powershell.exe".into()
     }
     #[cfg(not(windows))]
@@ -871,7 +829,6 @@ fn default_shell() -> String {
     }
 }
 
-/// A thread-safe wrapper used by desktop hosts.
 pub type SharedTerminalManager = Arc<Mutex<TerminalManager>>;
 
 #[cfg(test)]
@@ -880,7 +837,6 @@ mod decode_tests {
 
     #[test]
     fn a_glyph_split_across_two_reads_survives_the_seam() {
-        // `─` (U+2500) is three bytes: E2 94 80. Feed the first two, then the last.
         let mut carry = Vec::new();
         assert_eq!(decode_stream(&mut carry, &[0xE2, 0x94]), ""); // held, not corrupted
         assert_eq!(decode_stream(&mut carry, &[0x80]), "─"); // completed cleanly
@@ -889,7 +845,6 @@ mod decode_tests {
 
     #[test]
     fn a_read_ending_mid_character_emits_the_finished_part_and_holds_the_rest() {
-        // "ab" then the first byte of `❯` (U+276F, E2 9D AF).
         let mut carry = Vec::new();
         assert_eq!(decode_stream(&mut carry, &[b'a', b'b', 0xE2, 0x9D]), "ab");
         assert_eq!(decode_stream(&mut carry, &[0xAF, b'c']), "❯c");
@@ -898,7 +853,6 @@ mod decode_tests {
 
     #[test]
     fn genuinely_invalid_bytes_become_one_replacement_and_do_not_eat_what_follows() {
-        // 0xFF is never valid UTF-8; the 'A' after it must still come through.
         let mut carry = Vec::new();
         assert_eq!(decode_stream(&mut carry, &[0xFF, b'A']), "\u{FFFD}A");
         assert!(carry.is_empty());
@@ -942,8 +896,6 @@ mod tests {
         );
     }
 
-    /// The agent finds Panel only through its environment. If this breaks, the panel goes
-    /// silent and the whole observation design quietly stops working — so it gets a test.
     #[test]
     fn the_spawned_process_inherits_the_panel_environment() {
         let (tx, rx) = mpsc::channel();
@@ -970,8 +922,6 @@ mod tests {
         assert!(output.contains("PORT=54321"), "PTY output was {output:?}");
     }
 
-    /// What an agent leaves behind: a server in its own process group that ignores SIGHUP.
-    /// Closing the tab must still end it, or it runs until the Mac restarts.
     #[test]
     fn closing_a_terminal_ends_what_its_process_started() {
         let (tx, rx) = mpsc::channel();
@@ -1041,7 +991,26 @@ mod tests {
 
 #[cfg(test)]
 mod screen_tests {
-    use super::{trim_screen, trim_to_cap, SCREEN_CAP};
+    use super::{trim_screen, trim_to_cap, Kept, SCREEN_CAP};
+
+    #[test]
+    fn a_viewer_gets_only_what_is_new_and_the_whole_screen_once_it_falls_behind() {
+        let mut kept = Kept::default();
+        kept.push("hello ", 1);
+        let seen = kept.total;
+        kept.push("wörld", 2);
+        assert_eq!(kept.since(seen), (false, "wörld"));
+        assert_eq!(kept.since(kept.total), (false, ""));
+        assert_eq!(kept.since(seen + 2), (true, "hello wörld"));
+        assert_eq!(kept.since(kept.total + 5), (true, "hello wörld"));
+        let line = format!("{}\n", "x".repeat(1023));
+        for _ in 0..(SCREEN_CAP * 2 / 1024 + 2) {
+            kept.push(&line, 3);
+        }
+        let (reset, screen) = kept.since(seen);
+        assert!(reset && screen.len() <= SCREEN_CAP && screen.starts_with('x'));
+        assert_eq!(kept.since(kept.total - 1024), (false, line.as_str()));
+    }
 
     #[test]
     fn kept_screen_trims_in_batches_but_restores_at_most_the_cap() {
@@ -1057,7 +1026,6 @@ mod screen_tests {
             }
             assert!(kept.len() <= SCREEN_CAP * 2 + line.len());
         }
-        // One cut per cap of output, not one per write.
         assert!(trims <= 5, "trimmed {trims} times");
         let mut tail = kept.clone();
         trim_to_cap(&mut tail);
@@ -1072,7 +1040,6 @@ mod process_tests {
 
     #[test]
     fn a_tree_sums_its_whole_family_and_nothing_beside_it() {
-        // 10 is the agent, 11 its MCP server, 12 a server's helper; 20 is a stranger.
         let table = ProcessTable::parse("  10 1 1000\n 11 10 200\n 12 11 30\n 20 1 9999\n 13 10\n");
         let mut below = table.below(10);
         below.sort();
