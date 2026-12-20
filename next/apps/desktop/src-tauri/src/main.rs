@@ -79,6 +79,8 @@ struct DesktopState {
     panel_home: PathBuf,
     shutdown_prompt_pending: AtomicBool,
     shutdown_approved: AtomicBool,
+    /// The wall autosaves only between restore_wall, which deletes the old file, and shutdown_panel.
+    wall_live: AtomicBool,
     made: made::MadeWatch,
 }
 
@@ -1552,7 +1554,9 @@ fn save_wall(app: &AppHandle, state: &DesktopState) {
     };
     match serde_json::to_vec_pretty(&wall) {
         Ok(bytes) => {
-            if let Err(error) = std::fs::write(&path, bytes) {
+            // Write then rename, so a power cut mid-save leaves the last whole wall.
+            let tmp = path.with_extension("json.tmp");
+            if let Err(error) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path)) {
                 eprintln!(
                     "[panel] could not save the wall to {}: {error}",
                     path.display()
@@ -1574,6 +1578,7 @@ async fn restore_wall(
         saved_at: 0,
         sessions: Vec::new(),
     };
+    state.wall_live.store(true, Ordering::SeqCst);
     let Some(path) = wall_path(&app) else {
         return Ok(empty());
     };
@@ -3161,6 +3166,7 @@ fn cancel_shutdown(state: State<'_, DesktopState>) {
 
 #[tauri::command]
 async fn shutdown_panel(app: AppHandle, state: State<'_, DesktopState>) -> Result<(), String> {
+    state.wall_live.store(false, Ordering::SeqCst);
     save_wall(&app, &state);
     let sessions: Vec<Session> = state.sessions.lock().unwrap().values().cloned().collect();
     for session in &sessions {
@@ -3977,7 +3983,17 @@ fn main() {
                 panel_home,
                 shutdown_prompt_pending: AtomicBool::new(false),
                 shutdown_approved: AtomicBool::new(false),
+                wall_live: AtomicBool::new(false),
                 made: made::MadeWatch::default(),
+            });
+            // A power cut or an update reboot skips the quit that saves the wall, and the tabs were lost.
+            let saver = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(120));
+                let state = saver.state::<DesktopState>();
+                if state.wall_live.load(Ordering::SeqCst) {
+                    save_wall(&saver, &state);
+                }
             });
             watch_portfolio(app.handle().clone());
             if matches!(service(), "portfolio" | "combined") {
