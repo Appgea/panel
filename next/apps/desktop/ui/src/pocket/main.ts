@@ -613,8 +613,7 @@ function reflow(term: Terminal): string {
     if (!line) continue;
     const raw = line.translateToString(true);
     const content = /^\s*[─━═-]{16,}\s*$/.test(raw) ? "─".repeat(Math.min(raw.trim().length, term.cols)) : raw;
-    if (line.isWrapped && lines.length) lines[lines.length - 1] += content;
-    else lines.push(content);
+    lines.push(content);
   }
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
   return lines.slice(-600).join("\n");

@@ -203,19 +203,29 @@ fn words(app: &AppHandle) -> Words {
         let app = app.clone();
         std::thread::spawn(move || {
             let desktop = app.state::<DesktopState>();
-            let lookups: Vec<(String, crate::Lookup)> = live_sessions(&desktop)
-                .iter()
-                .map(|session| (session.id.clone(), crate::Lookup::of(&desktop, session)))
+            let known = desktop.ingress.conversations();
+            let none = std::collections::HashSet::new();
+            let conversations: Vec<(String, String)> = live_sessions(&desktop)
+                .into_iter()
+                .filter_map(|session| {
+                    let engine = crate::kind_program(&session.kind).0;
+                    let conversation = match known.get(&session.instance) {
+                        Some(conversation) => conversation.clone(),
+                        None => crate::history::live_conversation(
+                            engine,
+                            &session.cwd,
+                            session.launched_ms,
+                            session.resumed.as_deref(),
+                            &none,
+                        )?,
+                    };
+                    Some((session.id, conversation))
+                })
                 .collect();
-            let conversations: Vec<(String, String)> =
-                lookups.into_iter().filter_map(|(id, lookup)| lookup.run().map(|conversation| (id, conversation))).collect();
-            let history = crate::history::history(3, &crate::history_roots());
+            let said = crate::history::last_words(3, &crate::history_roots());
             let found: Words = conversations
                 .into_iter()
-                .filter_map(|(id, conversation)| {
-                    let summary = history.sessions.iter().find(|summary| summary.id == conversation)?;
-                    Some((id, (summary.last_prompt.clone(), summary.last_text.clone())))
-                })
+                .filter_map(|(id, conversation)| Some((id, said.get(&conversation)?.clone())))
                 .collect();
             *CACHE.lock().unwrap() = Some((Instant::now(), found));
             BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
