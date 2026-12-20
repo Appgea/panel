@@ -189,7 +189,7 @@ fn state(app: &AppHandle) -> Value {
             })
             .collect()
     };
-    json!({"sessions": sessions, "asks": asks, "pc": pc(), "probe": PROBE.lock().unwrap().clone()})
+    json!({"sessions": sessions, "asks": asks, "pc": pc()})
 }
 
 type Words = std::collections::HashMap<String, (String, String)>;
@@ -202,12 +202,7 @@ fn words(app: &AppHandle) -> Words {
     if stale && !BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
         let app = app.clone();
         std::thread::spawn(move || {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_words(&app)));
-            let found = outcome.unwrap_or_else(|panic| {
-                let why = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()));
-                *PROBE.lock().unwrap() = json!({"panic": why});
-                Words::new()
-            });
+            let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_words(&app))).unwrap_or_default();
             *CACHE.lock().unwrap() = Some((Instant::now(), found));
             BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
         });
@@ -215,13 +210,11 @@ fn words(app: &AppHandle) -> Words {
     cached.map(|(_, words)| words).unwrap_or_default()
 }
 
-pub(crate) static PROBE: Mutex<Value> = Mutex::new(Value::Null);
-
 fn read_words(app: &AppHandle) -> Words {
             let desktop = app.state::<DesktopState>();
             let known = desktop.ingress.conversations();
             let none = std::collections::HashSet::new();
-            let conversations: Vec<(String, String)> = live_sessions(&desktop)
+            let conversations: Vec<(String, String, PathBuf)> = live_sessions(&desktop)
                 .into_iter()
                 .filter_map(|session| {
                     let engine = crate::kind_program(&session.kind).0;
@@ -236,14 +229,26 @@ fn read_words(app: &AppHandle) -> Words {
                             &none,
                         )?,
                     };
-                    Some((session.id, conversation))
+                    Some((session.id, conversation, session.cwd))
                 })
                 .collect();
             let said = crate::history::last_words(3, &crate::history_roots());
-            *PROBE.lock().unwrap() = json!({"conversations": conversations, "said": said.len(), "known": known.len()});
+            let folder = |path: &str| path.replace('\\', "/").trim_end_matches('/').to_lowercase();
             conversations
                 .into_iter()
-                .filter_map(|(id, conversation)| Some((id, said.get(&conversation)?.clone())))
+                .filter_map(|(id, conversation, cwd)| {
+                    let has_words = |summary: &&crate::history::Summary| !summary.last_prompt.is_empty() || !summary.last_text.is_empty();
+                    let exact = said.iter().find(|summary| summary.id == conversation).filter(has_words);
+                    let here = folder(&cwd.to_string_lossy());
+                    let nearby = || {
+                        said.iter()
+                            .filter(has_words)
+                            .filter(|summary| folder(&summary.cwd) == here)
+                            .max_by(|a, b| a.ended_at.cmp(&b.ended_at))
+                    };
+                    let summary = exact.or_else(nearby)?;
+                    Some((id, (summary.last_prompt.clone(), summary.last_text.clone())))
+                })
                 .collect()
 }
 

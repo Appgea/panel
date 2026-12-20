@@ -424,12 +424,8 @@ fn collect(days: u64, roots: &[(String, PathBuf)], texts: bool) -> (Vec<Found>, 
 
 /// Every conversation's last prompt and last reply over the last `days`, by its own id, inside
 /// projects or not.
-pub fn last_words(days: u64, roots: &[(String, PathBuf)]) -> HashMap<String, (String, String)> {
-    collect(days, roots, false)
-        .0
-        .into_iter()
-        .map(|found| (found.summary.id, (found.summary.last_prompt, found.summary.last_text)))
-        .collect()
+pub fn last_words(days: u64, roots: &[(String, PathBuf)]) -> Vec<Summary> {
+    collect(days, roots, false).0.into_iter().map(|found| found.summary).collect()
 }
 /// Sessions and their usage over the last `days`, newest first. `roots` maps project ids to
 /// their folders.
