@@ -189,7 +189,7 @@ fn state(app: &AppHandle) -> Value {
             })
             .collect()
     };
-    json!({"sessions": sessions, "asks": asks, "pc": pc()})
+    json!({"sessions": sessions, "asks": asks, "pc": pc(), "probe": PROBE.lock().unwrap().clone()})
 }
 
 type Words = std::collections::HashMap<String, (String, String)>;
@@ -202,6 +202,22 @@ fn words(app: &AppHandle) -> Words {
     if stale && !BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
         let app = app.clone();
         std::thread::spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_words(&app)));
+            let found = outcome.unwrap_or_else(|panic| {
+                let why = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()));
+                *PROBE.lock().unwrap() = json!({"panic": why});
+                Words::new()
+            });
+            *CACHE.lock().unwrap() = Some((Instant::now(), found));
+            BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+    cached.map(|(_, words)| words).unwrap_or_default()
+}
+
+pub(crate) static PROBE: Mutex<Value> = Mutex::new(Value::Null);
+
+fn read_words(app: &AppHandle) -> Words {
             let desktop = app.state::<DesktopState>();
             let known = desktop.ingress.conversations();
             let none = std::collections::HashSet::new();
@@ -224,15 +240,11 @@ fn words(app: &AppHandle) -> Words {
                 })
                 .collect();
             let said = crate::history::last_words(3, &crate::history_roots());
-            let found: Words = conversations
+            *PROBE.lock().unwrap() = json!({"conversations": conversations, "said": said.len(), "known": known.len()});
+            conversations
                 .into_iter()
                 .filter_map(|(id, conversation)| Some((id, said.get(&conversation)?.clone())))
-                .collect();
-            *CACHE.lock().unwrap() = Some((Instant::now(), found));
-            BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
-        });
-    }
-    cached.map(|(_, words)| words).unwrap_or_default()
+                .collect()
 }
 
 static PHONE_SIZED: Mutex<Option<std::collections::HashMap<String, (u16, u16, Instant)>>> = Mutex::new(None);
