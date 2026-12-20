@@ -1104,7 +1104,7 @@ async fn skills_session_restart(app: AppHandle, state: State<'_, DesktopState>,
         cols, rows, Some(found.cwd.to_string_lossy().into_owned()), Reopen {
             id: Some(session.clone()), title: Some(found.title.clone()),
             resume: vec![if found.kind == "claude" { "--resume" } else { "resume" }.into()],
-            conversation: None,
+            ..Reopen::default()
         }).await;
     if result.is_err() {
         state.sessions.lock().unwrap().insert(session, found);
@@ -1292,6 +1292,8 @@ struct Reopen {
     resume: Vec<String>,
     title: Option<String>,
     conversation: Option<String>,
+    /// Extra environment for the agent, from `panel_session.py open --env`.
+    env: Vec<(String, String)>,
 }
 
 const OPENCODE_DEEPSEEK: &str = "opencode/deepseek-v4.1-flash-free";
@@ -1378,6 +1380,9 @@ async fn open_session(
                     .to_string_lossy()
                     .into_owned(),
             );
+        for (key, value) in &reopen.env {
+            spec = spec.with_env(key.clone(), value.clone());
+        }
     }
 
     let terminal_id = state
@@ -1653,6 +1658,7 @@ async fn restore_wall(
             resume,
             title: Some(saved.title.clone()),
             conversation,
+            ..Reopen::default()
         };
         match open_session(
             app.clone(),
@@ -2148,6 +2154,7 @@ async fn wake_session(
             resume,
             title: Some(slept.title),
             conversation: Some(sleeper_conversation),
+            ..Reopen::default()
         },
     )
     .await?;
@@ -2235,7 +2242,15 @@ fn session_request(app: &AppHandle, op: &str, body: &Value) -> Value {
     if rc {
         lead.extend(["--remote-control".into(), text("title").unwrap_or_else(|| project.clone())]);
     }
-    let reopen = Reopen { title: text("title"), resume: lead, ..Reopen::default() };
+    // A launcher's own flags and environment, such as the overnight duty relay's model and generation.
+    lead.extend(body["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(String::from)));
+    let env = body["env"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_string())))
+        .collect();
+    let reopen = Reopen { title: text("title"), resume: lead, env, ..Reopen::default() };
     let opened = tauri::async_runtime::block_on(open_session(
         app.clone(), app.state::<DesktopState>(), project, kind, 120, 34, cwd, reopen));
     let session = match opened {

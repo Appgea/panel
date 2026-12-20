@@ -2,6 +2,7 @@
 """Open an agent session in Panel, or turn on Remote Control in this one. Any engine, no MCP.
 
     panel_session.py open [--kind claude] [--project ID] [--cwd DIR] [--title T] [--rc] [--prompt TEXT | --prompt-file F]
+                          [--env KEY=VALUE]... [-- AGENT FLAGS...]
     panel_session.py rc
 
 `open` starts a session the way the owner's click does: a normal tab on its project, kept across a
@@ -70,6 +71,8 @@ def main():
     first = start.add_mutually_exclusive_group()
     first.add_argument("--prompt", help="the first prompt")
     first.add_argument("--prompt-file", help="a file holding the first prompt")
+    start.add_argument("--env", action="append", default=[], metavar="KEY=VALUE", help="extra environment, repeatable")
+    start.add_argument("extra", nargs=argparse.REMAINDER, help="after --: the agent's own flags, e.g. -- --model sonnet")
     ops.add_parser("rc", help="turn on Remote Control in this claude")
     args = parser.parse_args()
 
@@ -79,7 +82,9 @@ def main():
     else:
         prompt = Path(args.prompt_file).read_text() if args.prompt_file else args.prompt
         body = {"kind": args.kind, "project": args.project, "title": args.title, "remote_control": args.rc,
-                "cwd": os.path.abspath(args.cwd) if args.cwd else None, "prompt": prompt.strip() if prompt else None}
+                "cwd": os.path.abspath(args.cwd) if args.cwd else None, "prompt": prompt.strip() if prompt else None,
+                "args": [a for a in args.extra if a != "--"] or None,
+                "env": dict(pair.split("=", 1) for pair in args.env if "=" in pair) or None}
         body = {key: value for key, value in body.items() if value not in (None, "")}
     reply = ask(args.op, body)
     print(json.dumps(reply))
