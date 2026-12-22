@@ -190,7 +190,7 @@ function liveLine(platform: Platform, live: LivePlatform | undefined): string {
 
 /** Steps whose argument parser has no --dry-run. Passing it anyway just kills the job, so
  *  these buttons are disabled while the dry-run switch is on rather than silently lying. */
-const NO_DRY_RUN = new Set(["build", "post", "submit", "promote", "sync-tags", "full"]);
+const NO_DRY_RUN = new Set(["submit", "promote", "sync-tags"]);
 
 function isDryRun(screen: HTMLElement): boolean {
   return field<HTMLInputElement>(screen, "[data-rel=dry-run]").checked;
