@@ -190,7 +190,7 @@ function liveLine(platform: Platform, live: LivePlatform | undefined): string {
 
 /** Steps whose argument parser has no --dry-run. Passing it anyway just kills the job, so
  *  these buttons are disabled while the dry-run switch is on rather than silently lying. */
-const NO_DRY_RUN = new Set(["submit", "promote", "sync-tags"]);
+const NO_DRY_RUN = new Set(["sync-tags"]);
 
 function isDryRun(screen: HTMLElement): boolean {
   return field<HTMLInputElement>(screen, "[data-rel=dry-run]").checked;
@@ -200,7 +200,6 @@ function flagsFor(run: Run, screen: HTMLElement): string[] {
   const flags: string[] = [];
   if (isDryRun(screen) && !NO_DRY_RUN.has(run.step)) flags.push("--dry-run");
   if (run.step === "bump") flags.push("--set", field<HTMLInputElement>(screen, "[data-rel=next-version]").value.trim());
-  if (["upload-ios", "upload-play"].includes(run.step)) flags.push("--screenshots");
   return flags;
 }
 
@@ -285,15 +284,15 @@ function platformRuns(platform: Platform): Array<Run & { hint: string; primary?:
   return platform === "ios"
     ? [
         { label: "Deploy build", step: "build", platform: "ios", primary: true, hint: "Build → TestFlight" },
-        { label: "Attach build", step: "post", platform: "ios", hint: "Attach + set notes" },
-        { label: "Upload listing", step: "upload-ios", platform: "ios", hint: "Metadata + screenshots" },
+        { label: "Attach build", step: "attach", platform: "ios", hint: "Attach + set notes" },
+        { label: "Upload listing", step: "listing", platform: "ios", hint: "Metadata + screenshots" },
         { label: "Submit for review", step: "submit", platform: "ios", gate: true, hint: "Goes to Apple review" },
       ]
     : [
         { label: "Deploy build", step: "build", platform: "android", primary: true, hint: "Build → Play internal" },
-        { label: "Attach build", step: "post", platform: "android", hint: "Internal release" },
-        { label: "Upload listing", step: "upload-play", platform: "android", hint: "Metadata + screenshots" },
-        { label: "Promote to production", step: "promote", platform: "android", gate: true, hint: "Goes public" },
+        { label: "Attach build", step: "attach", platform: "android", hint: "Internal release" },
+        { label: "Upload listing", step: "listing", platform: "android", hint: "Metadata + screenshots" },
+        { label: "Promote to production", step: "submit", platform: "android", gate: true, hint: "Goes public" },
       ];
 }
 
@@ -569,7 +568,7 @@ function notesPrompt(state: ReleaseState, configured: Platform[], diffs: Partial
       : `${sets.length > 1 ? platformName(platform) : "Recent changes"} (${diff.commits?.length ?? 0} commits):`,
     ...(diff.commits ?? []).map((commit) => `- ${commit.subject}`),
   ]);
-  const uploads = configured.map((platform) => `  ${CLI} ${platform === "ios" ? "upload-ios" : "upload-play"} ${state.app}`);
+  const uploads = configured.map((platform) => `  ${CLI} listing ${state.app} ${platform}`);
   return [
     `${state.app} ${state.version ?? ""} — write the "What's New" release notes.`.replace(/\s+—/, " —"),
     ...changes,
