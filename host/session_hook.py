@@ -39,6 +39,8 @@ def main():
         "prompt": payload.get("prompt", ""),
         "notification_type": payload.get("notification_type", ""),
         "message": payload.get("message", ""),
+        "background_tasks": payload.get("background_tasks"),
+        "session_crons": payload.get("session_crons"),
     }).encode()
 
     try:

@@ -104,6 +104,8 @@ export const PREF = {
   sleepAfterMinutes: (): number => SLEEP_AFTER[sleepAfter()],
   /** A tab that has lost its last terminal retires itself. Off puts the × back on every tab. */
   tabAutoClose: () => prefBool("tabs.autoClose", true),
+  /** An agent whose work is finished leaves the strip. */
+  closeFinished: () => prefBool("agents.closeFinished", true),
   /** Follow a terminal you moved into the tab it landed in. */
   followMove: () => prefBool("tabs.followMove", true),
   /** Picking a project in the ＋ seat opens a plain shell in its folder instead of asking
@@ -462,9 +464,18 @@ export function mountSettings(host: HTMLElement, events: SettingsEvents): Settin
             paint();
           },
         ),
+        toggleRow(
+          "Close finished agents",
+          "An agent that exited, or finished with nothing open for you, closes after 1 to 30 quiet minutes. It stays while it works, waits for you or holds words you have not sent. History can reopen it.",
+          PREF.closeFinished(),
+          (next) => {
+            setPrefBool("agents.closeFinished", next);
+            paint();
+          },
+        ),
         segRow(
           "Sleep unused agents",
-          "An agent you have not typed to, and that has not worked, for this long ends its process to give the memory back. Its pane stays. Wake picks the same conversation back up. Anything it left running in the background stops too.",
+          "An agent you have not typed to, and that has not worked, for this long ends its process to give the memory back. Its pane stays. Wake picks the same conversation back up. One that left a job running in the background stays awake.",
           Object.keys(SLEEP_AFTER),
           sleepAfter(),
           (value) => {

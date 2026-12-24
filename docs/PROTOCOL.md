@@ -13,7 +13,7 @@ Bound to `127.0.0.1:<ephemeral>`; the port is in `~/.appgeapanel/ingress-port` a
 
 | route | body | response | caller |
 |---|---|---|---|
-| `POST /hook/<Event>` | `{instance, cwd, session_id, tool_name, tool_input, prompt, notification_type, message}` | always `{}` (Panel never injects context) | `session_hook.py` |
+| `POST /hook/<Event>` | `{instance, cwd, session_id, tool_name, tool_input, prompt, notification_type, message, background_tasks, session_crons}` | always `{}` (Panel never injects context) | `session_hook.py` |
 | `POST /panel/emit` | `{instance?, cwd?, project?, type, payload}` | `{id, routed:bool}` | `panel_mcp.py` (`panel_emit`, `send_to_user`), `panel_send.py` |
 | `POST /panel/ask` | `{instance, spec, timeout?}` (timeout seconds, default **280**, min 1) | the answer object; `{"timeout":true}` on expiry; `{"error":"no project is bound to this agent"}` if unroutable (fails fast, no hang) | `panel_mcp.py` (`ask_user`) |
 | `POST /panel/answer` | `{qid, value}` | `{ok:bool}` | tooling/tests (the app itself uses the `answer_ask` Tauri command) |
@@ -52,7 +52,7 @@ and JSON `POST /api/input {id, text}`, `/api/open {project, kind, prompt?, title
 | `PostToolUse` | `Bash`, command is a test/build | `Activity{label:"Tests passed"\|"Build completed", detail:command≤200, finished, success:true}` |
 | `PostToolUse` | any other tool | `Activity{label:<tool>, finished, success:true}` |
 | `UserPromptSubmit` | — | clears that project's replay log; `AgentStatus{status:"thinking", detail:first non-empty prompt line ≤96}` |
-| `Stop` | — | `TurnFinished{success:true}` (`SubagentStop` is not registered, so subagents don't count) |
+| `Stop` | — | `TurnFinished{success:true}` (`SubagentStop` is not registered, so subagents don't count). `background_tasks` or `session_crons` not empty marks the agent as having left something running, so its tab neither sleeps nor closes by itself |
 | `Notification` | `notification_type` ∈ `permission_prompt`, `elicitation_dialog`; or empty type with "permission" in message | `AgentStatus{status:"waiting", detail:message≤160}` (`idle_prompt` etc. ignored — `Stop` already reported) |
 
 Git kinds recognised (`git_kind`, last completed git moment in a command; handles `-C`, `cd … &&`, `;`, newlines):

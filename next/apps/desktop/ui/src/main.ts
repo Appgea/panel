@@ -220,6 +220,9 @@ const touched = new Map<string, number>();
 const launchedAt = Date.now();
 const refused = new Map<string, number>();
 const RETRY_REFUSED = 15 * 60_000;
+/** When the host last said an agent is not finished yet. Asking reads the agent's record. */
+const keptOpen = new Map<string, number>();
+const RETRY_KEPT = 10 * 60_000;
 function setPhase(sessionId: string, phase: "work" | "ask" | null): void {
   publishSessions();
   if (phase !== "ask") askSince.delete(sessionId);
@@ -869,6 +872,41 @@ function sleepUnused(): void {
   if (due.length) void sleepSessions(due, false);
 }
 
+/** Finished agents leave the strip. The host decides what finished means, and how long it waits. */
+async function closeFinished(): Promise<void> {
+  if (!PREF.closeFinished()) return;
+  const now = Date.now();
+  for (const owner of [...states.values()]) {
+    for (const session of [...owner.sessions]) {
+      const id = session.id;
+      if (!isAgentKind(session.kind) || closing.has(id)) continue;
+      if (id === typingIn() || working.has(id) || sessionPhase.has(id)) continue;
+      const quietMs = now - (touched.get(id) ?? launchedAt);
+      const ended = exited.has(id) && !asleep.has(id);
+      if (quietMs < (ended ? 60_000 : 10 * 60_000)) continue;
+      const checked = keptOpen.get(id) ?? 0;
+      if (checked > now - quietMs && now - checked < RETRY_KEPT) continue;
+      closing.add(id);
+      try {
+        const answer = await invoke<{ closed: boolean; ticket?: { id: string; cwd: string } | null }>(
+          "close_finished",
+          { session: id, quietMs },
+        );
+        if (!answer.closed) {
+          keptOpen.set(id, now);
+          continue;
+        }
+        forgetSession(owner, id);
+        noticeClosed(owner.project.id, session, answer.ticket ?? null);
+      } catch (error) {
+        console.warn("[panel] a finished agent did not close", session.title, error);
+      } finally {
+        closing.delete(id);
+      }
+    }
+  }
+}
+
 async function wakeSession(sessionId: string): Promise<void> {
   const owner = [...states.values()].find((here) => here.sessions.some((s) => s.id === sessionId));
   const session = owner?.sessions.find((s) => s.id === sessionId);
@@ -974,31 +1012,42 @@ async function closeSession(sessionId: string): Promise<void> {
     const ticket = isAgentKind(session.kind)
       ? await invoke<{id:string;cwd:string} | null>("resume_ticket",{session:sessionId}).catch(() => null) : null;
     await invoke("stop_session", { session: sessionId }).catch(() => undefined);
-    if (ticket) notice("Closed " + session.title, () => {
-      void openSessionFor(here.project.id,session.kind as SessionKind,ticket.cwd,ticket.id).then(reopened => {
-        if (reopened) jumpToSession(here.project.id,reopened.id);
-        else notice(lastStartError || "Conversation could not resume");
-      });
-    });
-    here.sessions = here.sessions.filter((candidate) => candidate.id !== sessionId);
-    exited.delete(sessionId);
-    asleep.delete(sessionId);
-    memory.delete(sessionId);
-    touched.delete(sessionId);
-    refused.delete(sessionId);
-    working.delete(sessionId);
-    setPhase(sessionId, null);
-    here.workBySession.delete(sessionId);
-    deck.remove(sessionId);
-    chat.noteExit(sessionId);
-    here.running = here.sessions.some((candidate) => isAgentKind(candidate.kind) && !exited.has(candidate.id));
-    if (active === here.project.id) showSessions();
-    if (!here.running) setStatus(here.project.id, "idle", "no agent running");
-    paintProjects();
-    void refreshProject(here.project.id);
+    if (ticket) noticeClosed(here.project.id, session, ticket);
+    forgetSession(here, sessionId);
   } finally {
     closing.delete(sessionId);
   }
+}
+
+function noticeClosed(projectId: string, session: Session, ticket: { id: string; cwd: string } | null): void {
+  const reopen = ticket && (() => {
+    void openSessionFor(projectId, session.kind as SessionKind, ticket.cwd, ticket.id).then((reopened) => {
+      if (reopened) jumpToSession(projectId, reopened.id);
+      else notice(lastStartError || "Conversation could not resume");
+    });
+  });
+  notice("Closed " + session.title, reopen ?? undefined);
+}
+
+/** Take a session whose process is gone off every surface. */
+function forgetSession(here: NonNullable<ReturnType<typeof state>>, sessionId: string): void {
+  here.sessions = here.sessions.filter((candidate) => candidate.id !== sessionId);
+  exited.delete(sessionId);
+  asleep.delete(sessionId);
+  memory.delete(sessionId);
+  touched.delete(sessionId);
+  refused.delete(sessionId);
+  keptOpen.delete(sessionId);
+  working.delete(sessionId);
+  setPhase(sessionId, null);
+  here.workBySession.delete(sessionId);
+  deck.remove(sessionId);
+  chat.noteExit(sessionId);
+  here.running = here.sessions.some((candidate) => isAgentKind(candidate.kind) && !exited.has(candidate.id));
+  if (active === here.project.id) showSessions();
+  if (!here.running) setStatus(here.project.id, "idle", "no agent running");
+  paintProjects();
+  void refreshProject(here.project.id);
 }
 
 
@@ -3678,6 +3727,7 @@ async function boot(): Promise<void> {
     runCommand: runInShell,
     onExit(sessionId) {
       exited.add(sessionId);
+      if (!asleep.has(sessionId)) touched.set(sessionId, Date.now());
       askTray.closeSession(sessionId);
       chat.noteExit(sessionId);
       working.delete(sessionId);
@@ -4293,6 +4343,7 @@ async function boot(): Promise<void> {
   }, 20_000);
   window.setInterval(() => {
     if (hasLiveSessions()) sleepUnused();
+    void closeFinished();
   }, 60_000);
 
   for (const entry of TABS) {

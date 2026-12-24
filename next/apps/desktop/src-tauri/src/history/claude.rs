@@ -53,6 +53,16 @@ fn transcripts_root() -> Option<PathBuf> {
     Some(base.join("projects"))
 }
 
+/// The main transcript of one conversation, whichever folder it ran in.
+pub(super) fn transcript(conversation: &str) -> Option<PathBuf> {
+    let name = format!("{conversation}.jsonl");
+    std::fs::read_dir(transcripts_root()?)
+        .ok()?
+        .flatten()
+        .map(|folder| folder.path().join(&name))
+        .find(|path| path.is_file())
+}
+
 /// Every main transcript touched within `days`. Subagent files are found from their session.
 fn recent_transcripts(days: u64) -> Vec<PathBuf> {
     let Some(root) = transcripts_root() else {

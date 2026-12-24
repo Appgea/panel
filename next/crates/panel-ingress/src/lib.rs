@@ -188,6 +188,7 @@ pub struct Ingress {
     clears: Arc<Mutex<Option<ClearSink>>>,
     sessions: Arc<Mutex<Option<SessionSink>>>,
     statuses: Arc<Mutex<HashMap<String, Value>>>,
+    left_running: Arc<Mutex<HashMap<String, bool>>>,
     sink: EventSink,
 }
 
@@ -212,6 +213,7 @@ impl Ingress {
             clears: Arc::new(Mutex::new(None)),
             sessions: Arc::new(Mutex::new(None)),
             statuses: Arc::new(Mutex::new(HashMap::new())),
+            left_running: Arc::new(Mutex::new(HashMap::new())),
             sink,
         };
 
@@ -245,10 +247,17 @@ impl Ingress {
         self.skill_uses.lock().unwrap().remove(instance);
         self.conversations.lock().unwrap().remove(instance);
         self.statuses.lock().unwrap().remove(instance);
+        self.left_running.lock().unwrap().remove(instance);
     }
 
     pub fn conversations(&self) -> HashMap<String, String> {
         self.conversations.lock().unwrap().clone()
+    }
+
+    /// Whether this agent's last turn left background jobs or timers running. None until a turn
+    /// ended here and said so.
+    pub fn left_running(&self, instance: &str) -> Option<bool> {
+        self.left_running.lock().unwrap().get(instance).copied()
     }
 
     pub fn skill_uses(&self, instance: &str) -> Vec<String> {
@@ -541,14 +550,20 @@ impl Ingress {
                     },
                 )
             }
-            "Stop" => self.emit(
-                project,
-                PanelEvent::TurnFinished {
-                    session_id,
-                    success: true,
-                    summary: None,
-                },
-            ),
+            "Stop" => {
+                if let (Some(jobs), Some(timers)) = (body["background_tasks"].as_array(), body["session_crons"].as_array()) {
+                    let left = !jobs.is_empty() || !timers.is_empty();
+                    self.left_running.lock().unwrap().insert(instance.to_string(), left);
+                }
+                self.emit(
+                    project,
+                    PanelEvent::TurnFinished {
+                        session_id,
+                        success: true,
+                        summary: None,
+                    },
+                )
+            }
             "Notification" => {
                 let kind = body["notification_type"].as_str().unwrap_or_default();
                 let message = body["message"].as_str().unwrap_or_default();
@@ -970,6 +985,24 @@ mod tests {
         assert_eq!(ingress.statuses()["s1"]["status"], "waiting");
         ingress.on_hook("Stop", &json!({"instance": "s1", "cwd": TAVLA}));
         assert_eq!(ingress.statuses()["s1"]["status"], "done");
+    }
+
+    #[test]
+    fn a_turn_that_ends_says_whether_it_left_something_running() {
+        let (ingress, _rx) = ingress();
+        let stop = |jobs: Value, timers: Value| {
+            ingress.on_hook(
+                "Stop",
+                &json!({"instance": "s1", "cwd": TAVLA, "background_tasks": jobs, "session_crons": timers}),
+            );
+            ingress.left_running("s1")
+        };
+        assert_eq!(stop(Value::Null, Value::Null), None);
+        assert_eq!(stop(json!([{"id": "b1", "status": "running"}]), json!([])), Some(true));
+        assert_eq!(stop(json!([]), json!([{"id": "c1"}])), Some(true));
+        assert_eq!(stop(json!([]), json!([])), Some(false));
+        ingress.unregister_agent("s1");
+        assert_eq!(ingress.left_running("s1"), None);
     }
 
     #[test]

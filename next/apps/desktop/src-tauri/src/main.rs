@@ -2082,7 +2082,7 @@ async fn session_memory(state: State<'_, DesktopState>) -> Result<HashMap<String
     let awake: Vec<Session> = roots.iter().map(|(session, _)| session.clone()).collect();
     let sleepable: HashSet<String> = awake
         .iter()
-        .filter(|session| can_sleep(&state, session, &awake))
+        .filter(|session| can_sleep(&state, session, &awake) && !holds_work(&state, session))
         .map(|session| session.id.clone())
         .collect();
     off_main(move || {
@@ -2120,6 +2120,9 @@ async fn sleep_session(state: State<'_, DesktopState>, session: String) -> Resul
     if off_main(move || Ok(pid.is_some_and(panel_terminal::tool_running))).await? {
         return Err("A command still runs in this agent, so it stays awake. Close its tab to end it.".into());
     }
+    if holds_work(&state, &found) {
+        return Err("It holds words you have not sent, or a job it left running, so it stays awake.".into());
+    }
     let screen = state.terminals.lock().unwrap().screen(&found.terminal_id).unwrap_or_default();
     if state.sessions.lock().unwrap().remove(&session).is_none() {
         return Ok(()); // closed while we looked
@@ -2133,6 +2136,94 @@ async fn sleep_session(state: State<'_, DesktopState>, session: String) -> Resul
         },
     );
     end_session(&state, found).await
+}
+
+/// Words typed and not sent, or a background job or timer its last turn left running.
+fn holds_work(state: &DesktopState, session: &Session) -> bool {
+    state.terminals.lock().unwrap().has_unsent_input(&session.terminal_id)
+        || state.ingress.left_running(&session.instance) == Some(true)
+}
+
+/// How long a finished agent's tab stays after its last sign of life. None is for ever.
+fn finished_grace(ending: history::Ending, exited: bool) -> Option<std::time::Duration> {
+    use history::Ending::{Open, Over, Unknown};
+    let minutes = match ending {
+        Open | Over { left_running: true, .. } => return None,
+        Over { .. } if exited => 1,
+        Over { reported: true, .. } => 10,
+        Over { .. } => 30,
+        Unknown if exited => 30,
+        Unknown => return None,
+    };
+    Some(std::time::Duration::from_secs(minutes * 60))
+}
+
+/// Close an agent's tab if its work is finished and it has been quiet for long enough. Answers
+/// whether it closed, and the ticket that reopens the conversation. Any doubt leaves it open.
+#[tauri::command]
+async fn close_finished(state: State<'_, DesktopState>, session: String, quiet_ms: u64) -> Result<Value, String> {
+    let kept = || Ok(serde_json::json!({"closed": false}));
+    let sleeper = state.sleeping.lock().unwrap().get(&session).cloned();
+    let live = state.sessions.lock().unwrap().get(&session).cloned();
+    let Some(found) = live.clone().or_else(|| sleeper.as_ref().map(|sleeper| sleeper.session.clone())) else {
+        return kept();
+    };
+    let agent = !matches!(found.kind.as_str(), "shell" | "sim" | TASK_KIND | fleet_tabs::KIND);
+    if !agent || found.project == CPO_ID || found.title.eq_ignore_ascii_case("top chat") {
+        return kept();
+    }
+    let (exited, pid) = match &live {
+        Some(live) => {
+            let mut terminals = state.terminals.lock().unwrap();
+            (!terminals.is_running(&live.terminal_id), terminals.pid(&live.terminal_id))
+        }
+        None => (false, None),
+    };
+    let lookup = match (&live, &sleeper) {
+        (Some(live), _) => Lookup::of(&state, live),
+        (None, Some(sleeper)) => Lookup::Known(sleeper.conversation.clone()),
+        (None, None) => Lookup::Nothing,
+    };
+    let kind = found.kind.clone();
+    // Claude names its conversation at the next prompt, so until then it is the one it was opened
+    // on. The others are looked up, and no answer there means it could be another one by now.
+    let resumed = found.resumed.clone().filter(|_| kind_program(&kind).0 == "claude");
+    let (conversation, ending, busy) = off_main(move || {
+        let conversation = lookup.run().or(resumed);
+        let ending = conversation
+            .as_deref()
+            .map_or(history::Ending::Unknown, |id| history::ending(kind_program(&kind).0, id));
+        let busy = !exited && pid.is_some_and(panel_terminal::tool_running);
+        Ok((conversation, ending, busy))
+    })
+    .await?;
+    // What the agent said when its turn ended here beats what its record leaves open.
+    let ending = match (ending, state.ingress.left_running(&found.instance)) {
+        (history::Ending::Over { reported, .. }, Some(left_running)) if live.is_some() => {
+            history::Ending::Over { reported, left_running }
+        }
+        (ending, _) => ending,
+    };
+    let due = finished_grace(ending, exited).is_some_and(|grace| u128::from(quiet_ms) >= grace.as_millis());
+    if !due || busy {
+        return kept();
+    }
+    if live.is_some() {
+        let mid_turn = state.ingress.statuses().get(&found.instance).is_some_and(|status| status["status"] != "done");
+        if !exited && (mid_turn || holds_work(&state, &found)) {
+            return kept();
+        }
+        if state.sessions.lock().unwrap().remove(&session).is_none() {
+            return kept();
+        }
+        end_session(&state, found.clone()).await?;
+    } else if state.sleeping.lock().unwrap().remove(&session).is_none() {
+        return kept(); // woken while we looked
+    }
+    let ticket = conversation
+        .filter(|id| resume_into(&found.kind, id).is_some())
+        .map(|id| serde_json::json!({"id": id, "cwd": found.cwd}));
+    Ok(serde_json::json!({"closed": true, "ticket": ticket}))
 }
 
 #[tauri::command]
@@ -4041,6 +4132,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             resume_ticket,
+            close_finished,
             workspace::open_studio,
             workspace::workspace_sessions,
             workspace::cached_proceeds,
@@ -4247,6 +4339,26 @@ mod link_tests {
         assert!(!super::runs_code(&dir.join("shot.png")));
         assert!(!super::runs_code(&dir));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod finished_tests {
+    use super::{finished_grace, history::Ending};
+
+    #[test]
+    fn only_finished_agents_close_and_the_surest_ones_first() {
+        let minutes = |ending, exited| finished_grace(ending, exited).map(|grace| grace.as_secs() / 60);
+        let over = |reported, left_running| Ending::Over { reported, left_running };
+        for exited in [false, true] {
+            assert_eq!(minutes(Ending::Open, exited), None);
+            assert_eq!(minutes(over(true, true), exited), None);
+        }
+        assert_eq!(minutes(over(false, false), true), Some(1));
+        assert_eq!(minutes(over(true, false), false), Some(10));
+        assert_eq!(minutes(over(false, false), false), Some(30));
+        assert_eq!(minutes(Ending::Unknown, true), Some(30));
+        assert_eq!(minutes(Ending::Unknown, false), None);
     }
 }
 

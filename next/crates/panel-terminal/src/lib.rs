@@ -8,6 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use uuid::Uuid;
 
+mod draft;
+#[cfg(windows)]
+mod processes;
+
 pub type TerminalSink = Arc<dyn Fn(TerminalChunk) + Send + Sync + 'static>;
 
 #[derive(Debug, Clone, Serialize)]
@@ -25,6 +29,7 @@ struct TerminalSession {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
     screen: Arc<Mutex<Kept>>,
+    draft: draft::Draft,
     #[cfg(windows)]
     job: Option<job::Job>,
 }
@@ -206,10 +211,16 @@ impl TerminalManager {
         let reader_id = terminal_id.clone();
         let mut reader = pair.master.try_clone_reader()?;
         let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
-        let reader_writer = Arc::clone(&writer);
+        // Weak: a console host still waiting for input only leaves once its input closes, so a
+        // reader that owned the writer kept the host, and itself, alive after the terminal closed.
+        let reader_writer = Arc::downgrade(&writer);
         let screen = Arc::new(Mutex::new(Kept::default()));
         let reader_screen = Arc::clone(&screen);
         let (tx, rx) = std::sync::mpsc::sync_channel::<Option<String>>(64);
+        #[cfg(windows)]
+        if let Some(pid) = child.process_id() {
+            processes::tell_when_ended(pid, Arc::clone(&screen), tx.clone());
+        }
         let flush_id = reader_id.clone();
         thread::spawn(move || {
             use std::time::{Duration, Instant};
@@ -288,10 +299,11 @@ impl TerminalManager {
                     Ok(read) => {
                         let data = decode_stream(&mut carry, &buffer[..read]);
                         if answer_cursor_query && data.contains("[6n") {
-                            if let Ok(mut out) = reader_writer.lock() {
+                            let writer = reader_writer.upgrade();
+                            if let Some(Ok(mut out)) = writer.as_ref().map(|writer| writer.lock()) {
                                 let _ = out.write_all(b"[1;1R");
                                 let _ = out.flush();
-                            }
+                            };
                         }
                         if data.is_empty() {
                             continue;
@@ -314,6 +326,7 @@ impl TerminalManager {
                 writer,
                 child,
                 screen,
+                draft: draft::Draft::default(),
                 #[cfg(windows)]
                 job,
             },
@@ -358,7 +371,13 @@ impl TerminalManager {
         let mut writer = session.writer.lock().map_err(|_| anyhow!("terminal writer is poisoned"))?;
         writer.write_all(data.as_bytes())?;
         writer.flush()?;
+        session.draft.typed(data);
         Ok(())
+    }
+
+    /// Whether somebody typed into this terminal and has not sent it.
+    pub fn has_unsent_input(&self, terminal_id: &str) -> bool {
+        self.sessions.get(terminal_id).is_some_and(|session| session.draft.is_unsent())
     }
 
     pub fn resize(&mut self, terminal_id: &str, cols: u16, rows: u16) -> Result<()> {
@@ -496,23 +515,39 @@ struct ProcessTable {
 
 const TOOL_SHELL: &str = "/.claude/shell-snapshots/";
 
+/// Windows lists programs by file name only. An agent's own helpers there run as node, python, cmd
+/// or its own exe, so a shell under it is a command it started.
+#[cfg(windows)]
+const TOOL_SHELLS: [&str; 4] = ["bash.exe", "sh.exe", "powershell.exe", "pwsh.exe"];
+
+fn is_tool(command: &str) -> bool {
+    #[cfg(windows)]
+    if TOOL_SHELLS.iter().any(|shell| command.eq_ignore_ascii_case(shell)) {
+        return true;
+    }
+    command.contains(TOOL_SHELL)
+}
+
 impl ProcessTable {
     fn read() -> Self {
         Self::try_read().unwrap_or_default()
     }
 
     fn try_read() -> Option<Self> {
-        if cfg!(windows) {
-            return Some(Self::default());
+        #[cfg(windows)]
+        return processes::table();
+        #[cfg(not(windows))]
+        {
+            let out = std::process::Command::new("ps")
+                .args(["-A", "-o", "pid=,ppid=,rss=,command="])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())?;
+            Some(Self::parse(&String::from_utf8_lossy(&out.stdout)))
         }
-        let out = std::process::Command::new("ps")
-            .args(["-A", "-o", "pid=,ppid=,rss=,command="])
-            .output()
-            .ok()
-            .filter(|out| out.status.success())?;
-        Some(Self::parse(&String::from_utf8_lossy(&out.stdout)))
     }
 
+    #[cfg(any(test, not(windows)))]
     fn parse(text: &str) -> Self {
         let mut table = Self::default();
         for line in text.lines() {
@@ -537,7 +572,7 @@ impl ProcessTable {
     fn runs_tool(&self, root: u32) -> bool {
         self.below(root)
             .iter()
-            .any(|pid| self.commands.get(pid).is_some_and(|command| command.contains(TOOL_SHELL)))
+            .any(|pid| self.commands.get(pid).is_some_and(|command| is_tool(command)))
     }
 
     fn below(&self, root: u32) -> Vec<u32> {
@@ -703,6 +738,83 @@ mod windows_opencode_tests {
             Some(path) => std::env::set_var("PATH", path),
             None => std::env::remove_var("PATH"),
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_exit_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    fn consoles() -> usize {
+        let me = std::process::id();
+        let out = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", &format!(
+                "@(Get-CimInstance Win32_Process -Filter \"ParentProcessId={me} AND Name='conhost.exe'\" | Where-Object CommandLine -like '*--headless*').Count")])
+            .output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+    }
+
+    fn host_count_settles_at(expected: usize) -> bool {
+        (0..10).any(|_| {
+            thread::sleep(Duration::from_millis(200));
+            consoles() == expected
+        })
+    }
+
+    fn start(args: &[&str], answer_cursor_query: bool) -> (TerminalManager, String, mpsc::Receiver<TerminalChunk>) {
+        let (tx, rx) = mpsc::channel();
+        let sink: TerminalSink = Arc::new(move |chunk| { let _ = tx.send(chunk); });
+        let mut terminals = TerminalManager::default();
+        let mut spec = SpawnSpec::shell(std::env::temp_dir(), 100, 30)
+            .run("cmd.exe", args.iter().map(|arg| arg.to_string()).collect());
+        spec.answer_cursor_query = answer_cursor_query;
+        let id = terminals.spawn(spec, sink).unwrap();
+        (terminals, id, rx)
+    }
+
+    /// What was printed until `stop` or ten seconds, and whether the terminal said it ended.
+    fn listen(rx: &mpsc::Receiver<TerminalChunk>, stop: impl Fn(&str) -> bool) -> (String, bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut output = String::new();
+        while Instant::now() < deadline && !stop(&output) {
+            if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
+                output.push_str(&chunk.data);
+                if chunk.closed {
+                    return (output, true);
+                }
+            }
+        }
+        (output, false)
+    }
+
+    // One test, because it counts the console hosts of this whole process.
+    #[test]
+    fn a_program_that_ends_ends_its_terminal_and_closing_leaves_nothing_behind() {
+        let (mut ended, id, rx) = start(&["/C", "echo done"], true);
+        let (output, closed) = listen(&rx, |_| false);
+        assert!(output.contains("done"), "{output:?}");
+        assert!(closed, "the program ended and its terminal never said so");
+        ended.close(&id).unwrap();
+        assert!(host_count_settles_at(0));
+
+        // Nobody answers the host's first cursor question here; closing must still end the host.
+        let (mut mute, id, _rx) = start(&["/K", "echo up"], false);
+        assert!(host_count_settles_at(1));
+        mute.close(&id).unwrap();
+        assert!(host_count_settles_at(0), "a console host outlived its terminal");
+
+        for (command, is_tool) in [("powershell -NoProfile -Command Write-Output up; Start-Sleep 20", true), ("ping -n 20 127.0.0.1", false)] {
+            let (mut terminals, id, rx) = start(&["/C", command], true);
+            let (output, _) = listen(&rx, |output| output.contains("up") || output.contains("127.0.0.1"));
+            let pid = terminals.pid(&id).unwrap();
+            let (bytes, busy) = inspect_trees(&[pid]);
+            assert_eq!(busy.unwrap().contains(&pid), is_tool, "{command}: {output:?}");
+            assert!(bytes[&pid] > 1024 * 1024, "{bytes:?}");
+            terminals.close(&id).unwrap();
+        }
+        assert!(host_count_settles_at(0));
     }
 }
 

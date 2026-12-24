@@ -23,6 +23,18 @@ fn database() -> Option<PathBuf> {
         .map(|(_, path)| path)
 }
 
+/// The event record of one thread, `sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl`,
+/// for the versions of Codex that keep one.
+pub(super) fn rollout(thread: &str) -> Option<PathBuf> {
+    let within = |folder: PathBuf| std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+    let end = format!("-{thread}.jsonl");
+    within(store("CODEX_HOME", ".codex")?.join("sessions"))
+        .flat_map(within)
+        .flat_map(within)
+        .flat_map(within)
+        .find(|path| path.file_name().is_some_and(|name| name.to_string_lossy().ends_with(&end)))
+}
+
 pub(super) fn sessions(days: u64) -> Result<Vec<Found>, String> {
     let Some(path) = database() else {
         return Ok(Vec::new());

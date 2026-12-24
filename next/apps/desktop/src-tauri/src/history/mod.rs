@@ -21,9 +21,12 @@
 mod claude;
 mod codex;
 mod dsh;
+mod ending;
 mod gemini;
 mod grok;
 mod opencode;
+
+pub use ending::{ending, Ending};
 
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap, HashSet};
