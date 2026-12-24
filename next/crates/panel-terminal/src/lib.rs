@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard};
 use std::thread;
 use uuid::Uuid;
 
@@ -23,12 +23,13 @@ pub struct TerminalChunk {
 }
 
 const SCREEN_CAP: usize = 192 * 1024;
+const CURSOR_QUERY: &str = "\x1b[6n";
 
 struct TerminalSession {
     master: Box<dyn MasterPty + Send>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
-    screen: Arc<Mutex<Kept>>,
+    screen: Arc<Screen>,
     draft: draft::Draft,
     #[cfg(windows)]
     job: Option<job::Job>,
@@ -57,6 +58,48 @@ struct Kept {
     text: String,
     total: u64,
     at_ms: u64,
+    ended: bool,
+}
+
+/// What a terminal printed, between the thread that reads it and the thread that shows it.
+/// The reader only ever writes here, so a window that is slow, hidden or stuck never holds a program up:
+/// a full output pipe stops the program in the middle of a write.
+#[derive(Default)]
+struct Screen {
+    kept: Mutex<Kept>,
+    changed: Condvar,
+}
+
+impl Screen {
+    fn lock(&self) -> LockResult<MutexGuard<'_, Kept>> {
+        self.kept.lock()
+    }
+
+    fn push(&self, data: &str) {
+        if let Ok(mut kept) = self.lock() {
+            kept.push(data, now_ms());
+        }
+        self.changed.notify_all();
+    }
+
+    fn end(&self) {
+        if let Ok(mut kept) = self.lock() {
+            kept.ended = true;
+        }
+        self.changed.notify_all();
+    }
+
+    /// Waits for output after `from`. Gives it, the new place, and whether the terminal ended.
+    /// A viewer too far behind gets a cleared screen and what is still kept.
+    fn next(&self, from: u64) -> Option<(String, u64, bool)> {
+        let mut kept = self.lock().ok()?;
+        while kept.total == from && !kept.ended {
+            kept = self.changed.wait(kept).ok()?;
+        }
+        let (reset, text) = kept.since(from);
+        let data = if reset { format!("\x1bc{text}") } else { text.to_owned() };
+        Some((data, kept.total, kept.ended))
+    }
 }
 
 impl Kept {
@@ -214,109 +257,59 @@ impl TerminalManager {
         // Weak: a console host still waiting for input only leaves once its input closes, so a
         // reader that owned the writer kept the host, and itself, alive after the terminal closed.
         let reader_writer = Arc::downgrade(&writer);
-        let screen = Arc::new(Mutex::new(Kept::default()));
+        let screen = Arc::new(Screen::default());
         let reader_screen = Arc::clone(&screen);
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Option<String>>(64);
         #[cfg(windows)]
         if let Some(pid) = child.process_id() {
-            processes::tell_when_ended(pid, Arc::clone(&screen), tx.clone());
+            processes::tell_when_ended(pid, Arc::clone(&screen));
         }
-        let flush_id = reader_id.clone();
+        let shown = Arc::clone(&screen);
         thread::spawn(move || {
-            use std::time::{Duration, Instant};
-            const BATCH_WINDOW: Duration = Duration::from_millis(12);
-            const BATCH_MAX: usize = 64 * 1024;
-            let mut last_emit = Instant::now() - BATCH_WINDOW;
-            let mut pending = String::new();
-            while let Ok(msg) = rx.recv() {
-                let Some(chunk) = msg else {
-                    if !pending.is_empty() {
-                        sink(TerminalChunk {
-                            terminal_id: flush_id.clone(),
-                            data: std::mem::take(&mut pending),
-                            closed: false,
-                        });
-                    }
-                    sink(TerminalChunk {
-                        terminal_id: flush_id.clone(),
-                        data: String::new(),
-                        closed: true,
-                    });
-                    return;
-                };
-                if pending.is_empty() && last_emit.elapsed() >= BATCH_WINDOW {
-                    sink(TerminalChunk {
-                        terminal_id: flush_id.clone(),
-                        data: chunk,
-                        closed: false,
-                    });
-                    last_emit = Instant::now();
-                    continue;
+            const BATCH_WINDOW: std::time::Duration = std::time::Duration::from_millis(12);
+            let mut from = 0;
+            while let Some((data, total, ended)) = shown.next(from) {
+                from = total;
+                if !data.is_empty() {
+                    sink(TerminalChunk { terminal_id: reader_id.clone(), data, closed: false });
                 }
-                pending.push_str(&chunk);
-                let deadline = Instant::now() + BATCH_WINDOW;
-                let mut closed = false;
-                while pending.len() < BATCH_MAX {
-                    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                        break;
-                    };
-                    match rx.recv_timeout(rem) {
-                        Ok(Some(more)) => pending.push_str(&more),
-                        Ok(None) => {
-                            closed = true;
-                            break;
-                        }
-                        Err(_) => break,
-                    }
-                }
-                if !pending.is_empty() {
-                    sink(TerminalChunk {
-                        terminal_id: flush_id.clone(),
-                        data: std::mem::take(&mut pending),
-                        closed: false,
-                    });
-                    last_emit = Instant::now();
-                }
-                if closed {
-                    sink(TerminalChunk {
-                        terminal_id: flush_id.clone(),
-                        data: String::new(),
-                        closed: true,
-                    });
+                if ended {
+                    sink(TerminalChunk { terminal_id: reader_id, data: String::new(), closed: true });
                     return;
                 }
+                thread::sleep(BATCH_WINDOW);
             }
         });
         thread::spawn(move || {
             let mut buffer = [0_u8; 8192];
             let mut carry: Vec<u8> = Vec::new();
+            // The Windows console host asks for the cursor before it starts the program and waits for the answer. Panel
+            // answers it here: left to the window, a tab nobody was looking at never started.
+            let mut host_asks = cfg!(windows);
             loop {
-                match reader.read(&mut buffer) {
-                    Ok(0) | Err(_) => {
-                        let _ = tx.send(None);
-                        break;
-                    }
-                    Ok(read) => {
-                        let data = decode_stream(&mut carry, &buffer[..read]);
-                        if answer_cursor_query && data.contains("[6n") {
-                            let writer = reader_writer.upgrade();
-                            if let Some(Ok(mut out)) = writer.as_ref().map(|writer| writer.lock()) {
-                                let _ = out.write_all(b"[1;1R");
-                                let _ = out.flush();
-                            };
-                        }
-                        if data.is_empty() {
-                            continue;
-                        }
-                        if let Ok(mut kept) = reader_screen.lock() {
-                            kept.push(&data, now_ms());
-                        }
-                        if tx.send(Some(data)).is_err() {
-                            break;
-                        }
-                    }
+                let read = match reader.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => read,
+                };
+                let mut data = decode_stream(&mut carry, &buffer[..read]);
+                if data.is_empty() {
+                    continue;
+                }
+                let from_host = std::mem::take(&mut host_asks) && data.starts_with(CURSOR_QUERY);
+                if from_host || answer_cursor_query && data.contains(CURSOR_QUERY) {
+                    if let Some(Ok(mut out)) = reader_writer.upgrade().as_ref().map(|writer| writer.lock()) {
+                        let _ = out.write_all(b"\x1b[1;1R");
+                        let _ = out.flush();
+                    };
+                }
+                if from_host {
+                    // Answered once: the window must not answer it again as typed keys.
+                    data.drain(..CURSOR_QUERY.len());
+                }
+                if !data.is_empty() {
+                    reader_screen.push(&data);
                 }
             }
+            reader_screen.end();
         });
 
         self.sessions.insert(

@@ -1,10 +1,9 @@
 //! The Windows process list, and waiting for one program to end.
 
-use super::{Kept, ProcessTable};
+use super::{ProcessTable, Screen};
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::mpsc::SyncSender;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -103,7 +102,7 @@ pub(crate) fn table() -> Option<ProcessTable> {
 
 /// Say the terminal ended once its program has. A Windows console host outlives its program and
 /// holds the output open, so the reader never sees an end the way it does on a Unix pty.
-pub(crate) fn tell_when_ended(pid: u32, screen: Arc<Mutex<Kept>>, ended: SyncSender<Option<String>>) {
+pub(crate) fn tell_when_ended(pid: u32, screen: Arc<Screen>) {
     let Some(program) = Handle::open(SYNCHRONIZE, pid) else { return };
     thread::spawn(move || {
         unsafe { WaitForSingleObject(program.0 as _, FOREVER) };
@@ -118,6 +117,6 @@ pub(crate) fn tell_when_ended(pid: u32, screen: Arc<Mutex<Kept>>, ended: SyncSen
             }
             seen = now;
         }
-        let _ = ended.send(None);
+        screen.end();
     });
 }
