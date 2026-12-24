@@ -1660,6 +1660,9 @@ async fn restore_wall(
         }
         let key = (saved.kind.clone(), saved.cwd.clone());
         let first = resumed.insert(key);
+        if exact.is_none() && !first && saved.kind == "claude" {
+            continue; // nothing was ever asked in it, so it would come back blank and never finish
+        }
         let (resume, conversation) = match exact {
             Some((args, conversation)) => (args, Some(conversation)),
             None if first => (resume_args(&saved.kind), None),
@@ -2158,6 +2161,16 @@ fn finished_grace(ending: history::Ending, exited: bool) -> Option<std::time::Du
     Some(std::time::Duration::from_secs(minutes * 60))
 }
 
+fn is_top_chat(title: &str) -> bool {
+    title.eq_ignore_ascii_case("top chat")
+}
+
+/// Whether a newer top chat took over from one launched at `since`, None when it is asleep. The
+/// newest awake one always stays; the ones before it close like any other agent.
+fn replaced(since: Option<i64>, awake: &[i64]) -> bool {
+    awake.iter().any(|other| since.is_none_or(|since| *other > since))
+}
+
 /// Close an agent's tab if its work is finished and it has been quiet for long enough. Answers
 /// whether it closed, and the ticket that reopens the conversation. Any doubt leaves it open.
 #[tauri::command]
@@ -2169,8 +2182,22 @@ async fn close_finished(state: State<'_, DesktopState>, session: String, quiet_m
         return kept();
     };
     let agent = !matches!(found.kind.as_str(), "shell" | "sim" | TASK_KIND | fleet_tabs::KIND);
-    if !agent || found.project == CPO_ID || found.title.eq_ignore_ascii_case("top chat") {
+    if !agent || found.project == CPO_ID {
         return kept();
+    }
+    if is_top_chat(&found.title) {
+        let since = live.as_ref().map(|live| live.launched_ms);
+        let awake: Vec<i64> = state
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|other| other.id != session && is_top_chat(&other.title))
+            .map(|other| other.launched_ms)
+            .collect();
+        if !replaced(since, &awake) {
+            return kept();
+        }
     }
     let (exited, pid) = match &live {
         Some(live) => {
@@ -4344,7 +4371,7 @@ mod link_tests {
 
 #[cfg(test)]
 mod finished_tests {
-    use super::{finished_grace, history::Ending};
+    use super::{finished_grace, history::Ending, replaced};
 
     #[test]
     fn only_finished_agents_close_and_the_surest_ones_first() {
@@ -4359,6 +4386,15 @@ mod finished_tests {
         assert_eq!(minutes(over(false, false), false), Some(30));
         assert_eq!(minutes(Ending::Unknown, true), Some(30));
         assert_eq!(minutes(Ending::Unknown, false), None);
+    }
+
+    #[test]
+    fn only_the_newest_top_chat_is_kept_for_good() {
+        assert!(!replaced(Some(5), &[]));
+        assert!(!replaced(Some(5), &[3, 4]));
+        assert!(replaced(Some(5), &[3, 9]));
+        assert!(!replaced(None, &[]));
+        assert!(replaced(None, &[3]));
     }
 }
 
