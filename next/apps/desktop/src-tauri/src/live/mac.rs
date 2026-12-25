@@ -109,7 +109,8 @@ pub struct Bay {
 }
 
 pub fn read(procs: &HashMap<u32, super::Proc>, agent_pids: &HashMap<u32, String>) -> Mac {
-    let load = load_avg_1m();
+    // Windows keeps no load average: the cores in use since the last look stand in for it.
+    let load = if cfg!(windows) { procs.values().map(|p| p.cpu).sum::<f32>() / 100.0 } else { load_avg_1m() };
     let cores = cpu_cores();
     let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     Mac { load, cores, hot: thermal_hot(), bays: bays(procs, agent_pids), quota: quota(now_s) }

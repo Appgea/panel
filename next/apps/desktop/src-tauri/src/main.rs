@@ -899,6 +899,11 @@ async fn live_world(state: State<'_, DesktopState>) -> Result<live::World, Strin
     for (id, sleeper) in state.sleeping.lock().unwrap().iter() {
         hosted.insert(sleeper.conversation.clone(), id.clone());
     }
+    for session in state.sessions.lock().unwrap().values() {
+        if let Some(conversation) = &session.resumed {
+            hosted.entry(conversation.clone()).or_insert_with(|| session.id.clone());
+        }
+    }
     let mut world = off_main(|| Ok(live::scan())).await?;
     for a in &mut world.agents {
         a.panel = a.session.as_ref().and_then(|s| hosted.get(s)).cloned();
@@ -914,9 +919,12 @@ async fn live_stop(pid: u32) -> Result<(), String> {
             return Err(format!("{pid} is not an agent or a job Live shows"));
         }
         live::stopped_by_owner(pid);
-        let status = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status().map_err(|e| e.to_string())?;
+        let pid = pid.to_string();
+        // A Windows console program gets no polite signal from outside its console, so it and its children just end.
+        let (program, args) = if cfg!(windows) { ("taskkill", vec!["/PID", &pid, "/T", "/F"]) } else { ("kill", vec!["-TERM", &pid]) };
+        let status = platform::command(program).args(args).status().map_err(|e| e.to_string())?;
         if !status.success() {
-            return Err(format!("kill exited {status}"));
+            return Err(format!("{program} exited {status}"));
         }
         Ok(())
     })
@@ -2032,6 +2040,9 @@ impl Lookup {
                 .ingress
                 .conversations()
                 .remove(&session.instance)
+                // Claude names its conversation at the next prompt. Until then it is the one the tab was opened
+                // on: without it a second restart brought the tab back blank and lost its conversation.
+                .or_else(|| session.resumed.clone())
                 .filter(|conversation| resume_into(&session.kind, conversation).is_some())
                 .map_or(Lookup::Nothing, Lookup::Known);
         }
@@ -2149,9 +2160,11 @@ fn holds_work(state: &DesktopState, session: &Session) -> bool {
 
 /// How long a finished agent's tab stays after its last sign of life. None is for ever.
 fn finished_grace(ending: history::Ending, exited: bool) -> Option<std::time::Duration> {
-    use history::Ending::{Open, Over, Unknown};
+    use history::Ending::{Asked, Open, Over, Unknown};
     let minutes = match ending {
-        Open | Over { left_running: true, .. } => return None,
+        Open | Over { left_running: true, .. } | Asked { left_running: true } => return None,
+        // Kept for ever, unanswered questions piled up as tabs: 14 of 27 on 2026-12-25. History reopens the conversation.
+        Asked { .. } => 180,
         Over { .. } if exited => 1,
         Over { reported: true, .. } => 10,
         Over { .. } => 30,
@@ -2229,6 +2242,7 @@ async fn close_finished(state: State<'_, DesktopState>, session: String, quiet_m
         (history::Ending::Over { reported, .. }, Some(left_running)) if live.is_some() => {
             history::Ending::Over { reported, left_running }
         }
+        (history::Ending::Asked { .. }, Some(left_running)) if live.is_some() => history::Ending::Asked { left_running },
         (ending, _) => ending,
     };
     let due = finished_grace(ending, exited).is_some_and(|grace| u128::from(quiet_ms) >= grace.as_millis());
@@ -4380,6 +4394,8 @@ mod finished_tests {
         for exited in [false, true] {
             assert_eq!(minutes(Ending::Open, exited), None);
             assert_eq!(minutes(over(true, true), exited), None);
+            assert_eq!(minutes(Ending::Asked { left_running: true }, exited), None);
+            assert_eq!(minutes(Ending::Asked { left_running: false }, exited), Some(180));
         }
         assert_eq!(minutes(over(false, false), true), Some(1));
         assert_eq!(minutes(over(true, false), false), Some(10));

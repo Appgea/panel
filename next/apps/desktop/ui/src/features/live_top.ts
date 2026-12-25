@@ -69,7 +69,7 @@ export function mountTop(ctx: LiveCtx, root: HTMLElement, toastEl: HTMLElement):
       return { n: i + 1, holder: b.holder ?? "", by };
     });
     const quota = (w.mac.quota ?? []).map((x) => ({ name: x.harness, used: Math.round(x.used) }));
-    const load = w.mac.cores ? Math.round(w.mac.load / w.mac.cores) : 0;
+    const load = w.mac.cores ? Math.round((w.mac.load * 100) / w.mac.cores) : 0;
     const sig = JSON.stringify([slots, quota, w.mac.hot, Math.round(load / 10)]);
     if (sig === macSig) return;
     macSig = sig;
@@ -81,7 +81,7 @@ export function mountTop(ctx: LiveCtx, root: HTMLElement, toastEl: HTMLElement):
       if (sl.by) el.append(span("mac-by", sl.by));
       out.push(el);
     }
-    const heat = span(`mac-heat${w.mac.hot ? " is-hot" : ""}`, w.mac.hot ? "This Mac is hot" : `CPU ${Math.min(load, 100)}%`);
+    const heat = span(`mac-heat${w.mac.hot ? " is-hot" : ""}`, w.mac.hot ? "This computer is hot" : `CPU ${Math.min(load, 100)}%`);
     out.push(heat);
     for (const x of quota) {
       const m = span(`mac-meter${x.used >= 90 ? " is-high" : ""}`);
@@ -126,7 +126,7 @@ function parts(ctx: LiveCtx): Parts {
   const ids = new Set(w.agents.map((a) => a.id));
   const agents = w.agents.filter((a) => !a.parent || !ids.has(a.parent));
   const helpers = w.agents.length - agents.length;
-  if (!agents.length) return { head: ["No agent", " is running on this Mac"], states: [] };
+  if (!agents.length) return { head: ["No agent", " is running on this computer"], states: [] };
   const n = (state: string[]) => agents.filter((a) => state.includes(a.state)).length;
   const projects = new Set(agents.map((a) => ctx.roomOf(a))).size;
   const states = [

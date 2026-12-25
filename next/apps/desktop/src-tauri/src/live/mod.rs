@@ -409,7 +409,7 @@ fn classify(args: &str) -> Option<(Harness, bool)> {
         tool = base(words.remove(0));
     }
     let sub = words.first().copied().unwrap_or("");
-    let harness = match tool {
+    let harness = match tool.strip_suffix(".js").unwrap_or(tool) {
         "claude" if !args.contains("--chrome-native-host") => Harness::Claude,
         "codex" if !matches!(sub, "app-server" | "mcp" | "mcp-server" | "login") => Harness::Codex,
         "opencode" if !matches!(sub, "serve" | "web" | "acp") => Harness::Opencode,
@@ -477,7 +477,8 @@ fn lineage(pid: u32, procs: &HashMap<u32, Proc>, agents: &HashMap<u32, String>) 
 fn is_plumbing(args: &str) -> bool {
     let first = args.split_whitespace().next().unwrap_or("");
     let tool = base(first).trim_start_matches('-');
-    matches!(tool, "zsh" | "bash" | "sh" | "fish" | "login" | "tmux" | "screen" | "sudo" | "env" | "nohup" | "testlock" | "caffeinate")
+    matches!(tool, "zsh" | "bash" | "sh" | "fish" | "login" | "tmux" | "screen" | "sudo" | "env" | "nohup" | "testlock" | "caffeinate"
+        | "powershell" | "pwsh" | "cmd" | "conhost" | "openconsole" | "explorer")
 }
 
 fn launcher_label(args: &str) -> String {
@@ -503,6 +504,11 @@ fn launcher_label(args: &str) -> String {
             };
         }
     }
+    match first {
+        "windowsterminal" => return "Terminal".into(),
+        "appgea-panel" => return "Appgea Panel".into(),
+        _ => {}
+    }
     if let Some(at) = args.find(".app/Contents/") {
         let app = &args[..at];
         return app.rsplit('/').next().unwrap_or(app).to_string();
@@ -510,6 +516,42 @@ fn launcher_label(args: &str) -> String {
     first.to_string()
 }
 
+#[cfg(windows)]
+fn processes() -> HashMap<u32, Proc> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+    // `ps` gives a recent share of a core. Windows only counts, so the share is what was used since the last look.
+    static BEFORE: OnceLock<Mutex<(Option<Instant>, HashMap<u32, u64>)>> = OnceLock::new();
+    let programs = panel_terminal::programs();
+    let mut before = BEFORE.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
+    let wall_ms = before.0.map_or(0.0, |at| at.elapsed().as_secs_f32() * 1000.0);
+    let used: HashMap<u32, u64> = programs.iter().map(|p| (p.pid, p.cpu_ms)).collect();
+    let procs = programs
+        .into_iter()
+        .map(|p| {
+            let spent = before.1.get(&p.pid).map_or(0, |&was| p.cpu_ms.saturating_sub(was));
+            let cpu = if wall_ms > 0.0 { spent as f32 * 100.0 / wall_ms } else { 0.0 };
+            (p.pid, Proc { ppid: p.parent, cpu, age_s: p.age_s, args: unix_args(&p.command_line) })
+        })
+        .collect();
+    *before = (Some(Instant::now()), used);
+    procs
+}
+
+/// A Windows command line the way `ps` prints one: `"C:\Program Files\nodejs\node.EXE" C:\x\a.js` is `node C:/x/a.js`.
+#[cfg(any(windows, test))]
+fn unix_args(line: &str) -> String {
+    let line = line.trim();
+    let (program, rest) = match line.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
+        None => line.split_at(line.find(char::is_whitespace).unwrap_or(line.len())),
+    };
+    let name = program.rsplit(['\\', '/']).next().unwrap_or(program).to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name).replace(' ', "-");
+    format!("{name}{}", rest.replace('\\', "/"))
+}
+
+#[cfg(not(windows))]
 fn processes() -> HashMap<u32, Proc> {
     let Ok(out) = Command::new("ps").args(["-ax", "-o", "pid=,ppid=,pcpu=,etime=,args="]).output() else {
         return HashMap::new();
@@ -726,6 +768,7 @@ impl Rooms {
     fn area(&self, a: &Agent, t: Option<&track::Track>) -> (String, String) {
         let mut score: HashMap<String, (u32, String)> = HashMap::new();
         let mut add = |path: &str, w: u32| {
+            let path = &path.replace('\\', "/");
             if ["/.appgeapanel/skills/", "/.claude/", "/.agents/", "/.codex/"].iter().any(|s| path.contains(s)) {
                 return;
             }
@@ -819,7 +862,7 @@ mod tests {
     #[ignore]
     fn dump_live() {
         let w = scan();
-        std::fs::write("/tmp/live.real.json", serde_json::to_string_pretty(&w).unwrap()).unwrap();
+        std::fs::write(std::env::temp_dir().join("live.real.json"), serde_json::to_string_pretty(&w).unwrap()).unwrap();
     }
 
     #[test]
@@ -833,6 +876,18 @@ mod tests {
         assert_eq!(classify("/Users/a/.local/libexec/ops/current/bin/kosu --auto --prompt-file /x/p.md"), Some((Harness::Kosu, false)));
         assert_eq!(classify("/Users/a/bin/kosu"), Some((Harness::Kosu, false)));
         assert_eq!(classify("/x/Python /Users/a/ops/runbooks/board.py work"), None);
+    }
+
+    #[test]
+    fn a_windows_command_line_reads_like_ps() {
+        let claude = unix_args(r#"C:\Users\a\.local\bin\claude.EXE --continue -p "x""#);
+        assert_eq!(claude, r#"claude --continue -p "x""#);
+        assert!(matches!(classify(&claude), Some((Harness::Claude, true))));
+        assert!(classify(&unix_args("rg --ant-search-server")).is_none());
+        let codex = unix_args(r#""C:\Program Files\nodejs\node.exe" C:\n\@openai\codex\bin\codex.js"#);
+        assert!(matches!(classify(&codex), Some((Harness::Codex, false))));
+        assert_eq!(launcher_label(&unix_args(r#""C:\Users\a\Desktop\Appgea Panel.exe""#)), "Appgea Panel");
+        assert_eq!(launcher_label(&unix_args(r#""C:\Program Files\W\WindowsTerminal.exe""#)), "Terminal");
     }
 
     #[test]

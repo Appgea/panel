@@ -11,6 +11,8 @@ use uuid::Uuid;
 mod draft;
 #[cfg(windows)]
 mod processes;
+#[cfg(windows)]
+pub use processes::{programs, Program};
 
 pub type TerminalSink = Arc<dyn Fn(TerminalChunk) + Send + Sync + 'static>;
 
@@ -790,6 +792,17 @@ mod windows_exit_tests {
         assert!(output.contains("done"), "{output:?}");
         assert!(closed, "the program ended and its terminal never said so");
         ended.close(&id).unwrap();
+        assert!(host_count_settles_at(0));
+
+        // A program that still runs must never be called ended, and its later output must still arrive.
+        let (mut alive, id, rx) = start(&["/K", "echo up"], true);
+        let quiet_until = Instant::now() + Duration::from_secs(3);
+        let (_, closed) = listen(&rx, |_| Instant::now() > quiet_until);
+        assert!(!closed, "a running program was reported as ended");
+        alive.write(&id, "echo la^ter\r").unwrap();
+        let (output, closed) = listen(&rx, |output| output.contains("later"));
+        assert!(output.contains("later") && !closed, "{output:?}");
+        alive.close(&id).unwrap();
         assert!(host_count_settles_at(0));
 
         // Nobody answers the host's first cursor question here; closing must still end the host.

@@ -481,10 +481,15 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
   const ttabBase = (p: TerminalsProject, session: Session): string => {
     const named = names.get(session.id);
     if (named) return named;
+    // A session opened with a name of its own ("Sagar lead") keeps it. A plain one is called after
+    // its engine, "Claude" or "Claude 2", which says less than the folder does.
+    const kindName = ENGINES.find((entry) => entry.kind === session.kind)?.name ?? session.kind;
+    const plain = session.title.toLowerCase().replace(/ \d+$/, "");
+    if (session.title && plain !== kindName.toLowerCase() && plain !== session.kind.toLowerCase()) return session.title;
     // Lowercase, like the project screen's own strip: "claude", "shell", "kimi k3".
     const engine = (ENGINES.find((entry) => entry.kind === session.kind)?.name ?? session.title).toLowerCase();
     const folder = folders.get(session.id) ?? "";
-    const root = p.path?.split("/").filter(Boolean).pop() ?? "";
+    const root = p.path?.split(/[\\/]/).filter(Boolean).pop() ?? "";
     const sub = folder && folder !== root ? folder : "";
     if (!sub) return engine;
     return session.kind === "shell" ? sub : `${engine} · ${sub}`;
@@ -2805,7 +2810,7 @@ export function mountTerminals(host: HTMLElement, events: TerminalsEvents): Term
     if (!events.cwdOf || folders.has(sessionId)) return;
     folders.set(sessionId, null); // claim it now: a rebuild mid-flight must not ask twice
     void events.cwdOf(sessionId).then((path) => {
-      const leaf = path?.split("/").filter(Boolean).pop() ?? null;
+      const leaf = path?.split(/[\\/]/).filter(Boolean).pop() ?? null;
       if (!leaf) return;
       const session = flatSessions(snapshot).find(({ session: s }) => s.id === sessionId)?.session;
       const before = session && tagOf(session);

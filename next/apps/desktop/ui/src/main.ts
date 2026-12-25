@@ -1470,6 +1470,17 @@ function dropReview(): void {
   el("reviewScreen").hidden = true;
 }
 
+/** How many sessions work right now, on the Live row: seen from every screen, whoever started them. */
+async function refreshLiveBadge(): Promise<void> {
+  if (!monitor || document.hidden) return;
+  const world = await invoke<LiveWorld>("live_world").catch(() => null);
+  if (!world) return;
+  const working = world.agents.filter((a) => !a.helperKind && ["work", "think", "stuck"].includes(a.state)).length;
+  const badge = el("liveBadge");
+  badge.textContent = String(working);
+  badge.hidden = working === 0;
+}
+
 function showLive(): void {
   if (!monitor) return;
   dropSupport();
@@ -4341,6 +4352,9 @@ async function boot(): Promise<void> {
   window.setInterval(() => {
     if (!document.hidden) void refreshMemory();
   }, 20_000);
+  void refreshLiveBadge();
+  window.setInterval(() => void refreshLiveBadge(), 10_000);
+  document.addEventListener("visibilitychange", () => void refreshLiveBadge());
   window.setInterval(() => {
     if (hasLiveSessions()) sleepUnused();
     void closeFinished();

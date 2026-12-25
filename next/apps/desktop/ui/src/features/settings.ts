@@ -466,7 +466,7 @@ export function mountSettings(host: HTMLElement, events: SettingsEvents): Settin
         ),
         toggleRow(
           "Close finished agents",
-          "An agent that exited, or finished with nothing open for you, closes after 1 to 30 quiet minutes. It stays while it works, waits for you or holds words you have not sent. History can reopen it.",
+          "An agent that exited, or finished with nothing open for you, closes after 1 to 30 quiet minutes. One that waits for your answer closes after 3 quiet hours. It stays while it works or holds words you have not sent. History can reopen it.",
           PREF.closeFinished(),
           (next) => {
             setPrefBool("agents.closeFinished", next);

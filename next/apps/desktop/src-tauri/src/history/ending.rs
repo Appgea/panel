@@ -14,8 +14,12 @@ const TAIL_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ending {
-    /// Mid turn, cut off, or waiting for an answer.
+    /// Mid turn or cut off.
     Open,
+    /// The turn ended and a question to the human still stands.
+    Asked {
+        left_running: bool,
+    },
     Over {
         /// Its last report to the human said the work is done.
         reported: bool,
@@ -173,17 +177,20 @@ fn of_codex(text: &str) -> Ending {
 fn verdict(over: Option<bool>, waits: bool, reported: bool, left_running: bool) -> Ending {
     match over {
         None => Ending::Unknown,
-        Some(true) if !waits => Ending::Over { reported, left_running },
-        Some(_) => Ending::Open,
+        Some(true) if waits => Ending::Asked { left_running },
+        Some(true) => Ending::Over { reported, left_running },
+        Some(false) => Ending::Open,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use serde_json::json;
 
     const OVER: Ending = Ending::Over { reported: false, left_running: false };
+    const ASKED: Ending = Ending::Asked { left_running: false };
 
     fn read(of: fn(&str) -> Ending, records: &[Value]) -> Ending {
         of(&records.iter().map(|record| format!("{record}\n")).collect::<String>())
@@ -236,14 +243,14 @@ mod tests {
     fn a_question_stands_until_the_human_writes_or_the_work_is_reported_done() {
         let asked = [human("do it"), says("Ship it to the store?")];
         let after = |more: &[Value]| read(of_claude, &[&asked[..], more].concat());
-        assert_eq!(after(&[]), Ending::Open);
-        assert_eq!(after(&[notified("a"), says("That job ended.")]), Ending::Open);
-        assert_eq!(after(&[peer("status"), says("All fine.")]), Ending::Open);
+        assert_eq!(after(&[]), ASKED);
+        assert_eq!(after(&[notified("a"), says("That job ended.")]), ASKED);
+        assert_eq!(after(&[peer("status"), says("All fine.")]), ASKED);
         assert_eq!(after(&[human("yes"), says("Shipped.")]), OVER);
         let report = |outcome: &str| calls("mcp__appgea-panel__send_to_user", json!({"outcome":outcome}));
         let reported = Ending::Over { reported: true, left_running: false };
         assert_eq!(after(&[peer("yes"), report("done"), says("Shipped.")]), reported);
-        assert_eq!(after(&[human("yes"), report("needs_decision"), says("Filed.")]), Ending::Open);
+        assert_eq!(after(&[human("yes"), report("needs_decision"), says("Filed.")]), ASKED);
         assert_eq!(after(&[json!({"type":"user","message":{"content":"<command-name>/exit</command-name>"}})]), OVER);
     }
 
@@ -269,8 +276,8 @@ mod tests {
         assert_eq!(read(of_codex, &[start.clone(), done.clone()]), OVER);
         assert_eq!(read(of_codex, &[start.clone(), done.clone(), start.clone()]), Ending::Open);
         assert_eq!(read(of_codex, &[start.clone(), event("turn_aborted", "")]), Ending::Open);
-        assert_eq!(read(of_codex, &[start.clone(), event("task_complete", "Which one?")]), Ending::Open);
-        assert_eq!(read(of_codex, &[start.clone(), report("blocked"), done.clone()]), Ending::Open);
+        assert_eq!(read(of_codex, &[start.clone(), event("task_complete", "Which one?")]), ASKED);
+        assert_eq!(read(of_codex, &[start.clone(), report("blocked"), done.clone()]), ASKED);
         assert_eq!(read(of_codex, &[start, report("done"), done]), Ending::Over { reported: true, left_running: false });
     }
 
