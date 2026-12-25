@@ -554,7 +554,7 @@ function screenshotPrompt(state: ReleaseState, configured: Platform[]): string {
     `${state.app} — design and capture the store screenshots (${platforms}).`,
     `On disk now: ${shots.rawScreenshots} raw, ${shots.framedScreenshots} framed, ${shots.fastlaneScreenshots} staged for fastlane.${mapping}`,
     ``,
-    `Use the screenshot-director and showcase skills. Render on the iPhone simulator, not Chrome.`,
+    `Use the aso and showcase skills. Render on the iPhone simulator, not Chrome.`,
     `When the set is right, stage it:`,
     `  ${CLI} shots-run ${state.app}`,
   ].join("\n");
