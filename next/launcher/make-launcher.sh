@@ -45,7 +45,7 @@ cat > "$APP/Contents/MacOS/panel-launcher" <<LAUNCH
 #!/bin/zsh
 ROOT="$ROOT"
 LOG="\$HOME/Library/Logs/appgea-panel.log"
-export PATH="\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH"
+export PATH="\$HOME/.local/bin:\$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH"
 
 # Panel already up? One Panel is the rule — just bring it forward.
 if pgrep -f "target/debug/appgea-panel-desktop" >/dev/null 2>&1; then
