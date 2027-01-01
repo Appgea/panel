@@ -2130,6 +2130,13 @@ async fn sleep_session(state: State<'_, DesktopState>, session: String) -> Resul
             found.kind
         ));
     };
+    // An agent with no Panel hooks never says it is working, so its own record has to.
+    if !state.ingress.statuses().contains_key(&found.instance) {
+        let (engine, id) = (kind_program(&found.kind).0.to_string(), conversation.clone());
+        if off_main(move || Ok(history::ending(&engine, &id) == history::Ending::Open)).await? {
+            return Err("It is in the middle of a turn, so it stays awake. Close its tab to end it.".into());
+        }
+    }
     let pid = state.terminals.lock().unwrap().pid(&found.terminal_id);
     if off_main(move || Ok(pid.is_some_and(panel_terminal::tool_running))).await? {
         return Err("A command still runs in this agent, so it stays awake. Close its tab to end it.".into());
